@@ -34,18 +34,45 @@ export const MarkdownViewer: React.FC<MarkdownViewerProps> = ({ markdown, highli
       const queryClean = highlightQuery.trim();
       const escapedQuery = escapeRegExp(queryClean);
       if (!escapedQuery) return text;
-      const regex = new RegExp("(" + escapedQuery + ")", "gi");
-      const parts = text.split(regex);
-      if (parts.length > 1) {
+
+      // Filter stop words to form clean target phrase or clean significant words
+      const stopWords = new Set(["học", "sinh", "bản", "thân", "của", "cho", "với", "là", "giá", "và", "các", "những", "trong", "thực", "hiện"]);
+      const words = queryClean.split(/\s+/).filter(w => w.length >= 2 && !stopWords.has(w.toLowerCase()));
+      
+      // Prefer exact full phrase match first
+      const fullPhraseRegex = new RegExp(`(${escapedQuery})`, "gi");
+      if (fullPhraseRegex.test(text)) {
+        const parts = text.split(fullPhraseRegex);
         return parts.map((part, i) =>
           part.toLowerCase() === queryClean.toLowerCase() ? (
-            <mark key={i} className="bg-yellow-200 border border-yellow-300 rounded px-1 text-slate-900 font-extrabold shadow-sm animate-pulse mx-0.5">
+            <mark key={i} className="bg-amber-300 border border-amber-400 rounded px-1.5 py-0.5 text-slate-900 font-extrabold shadow-md animate-pulse mx-0.5">
               {part}
             </mark>
           ) : (
             part
           )
         );
+      }
+
+      // If full phrase doesn't match on this line, match significant phrase words (length >= 4)
+      if (words.length > 0) {
+        const sigWords = words.filter(w => w.length >= 4);
+        if (sigWords.length > 0) {
+          const sigPattern = `(${sigWords.map(w => escapeRegExp(w)).join("|")})`;
+          const sigRegex = new RegExp(sigPattern, "gi");
+          const parts = text.split(sigRegex);
+          if (parts.length > 1) {
+            return parts.map((part, i) =>
+              sigWords.some(w => w.toLowerCase() === part.toLowerCase()) ? (
+                <mark key={i} className="bg-amber-200 border border-amber-300 rounded px-1 py-0.5 text-slate-900 font-bold shadow-xs mx-0.5">
+                  {part}
+                </mark>
+              ) : (
+                part
+              )
+            );
+          }
+        }
       }
     } catch (e) {
       console.error("Lỗi regex highlight:", e);

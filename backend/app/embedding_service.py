@@ -88,7 +88,7 @@ def get_embedding(text, api_key=None, provider="local"):
         is_gemini = api_key.startswith("AIzaSy")
         if is_gemini:
             try:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:embedContent?key={api_key}"
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/text-embedding-004:embedContent?key={api_key}"
                 headers = {"Content-Type": "application/json"}
                 payload = {
                     "content": {

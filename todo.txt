@@ -508,5 +508,28 @@ V. TRẠNG THÁI NHÁNH GIT HIỆN TẠI
         - Đã bổ sung API xóa tin nhắn `/api/chat-messages/<id>/` kèm nút `🗑️ Xóa` cho từng tin nhắn (giữ nguyên vị trí scroll khi xóa).
         - Tự động cuộn xuống dưới cùng (`scrollIntoView`) để hiển thị câu trả lời gần nhất ngay khi mới nạp đoạn chat dài.
         - Phân biệt rõ Nút Thu nhỏ (`-` - ẩn tạm giữ phiên) và Nút Tắt hẳn (`✕` - đóng và reset phiên chat).
-        - Đồng bộ Trải nghiệm Server-Local & Sửa lỗi Đánh chặn nhầm Focus Mode (`llm_runner.py` & `views.py`): Loại bỏ bộ đánh chặn từ khóa nhầm khi đang xem bài giảng chi tiết (`FOCUS_QA`), đảm bảo 100% câu hỏi tóm tắt/liệt kê bài giảng đều được đẩy trực tiếp đến Gemini API 1.5 Flash theo Prompt Sư Phạm Mới.
+        - Bảo toàn Trạng thái Tập trung Bài giảng khi đóng/mở lại Chatbot (`ChatbotWorkspace.tsx`): Tự động duy trì `focusLessonId` và cài đặt mặc định `wikiFilterMode = 'lesson'` khi đóng/mở lại cửa sổ Chatbot trong trang xem bài giảng chi tiết.
+        - Phân quyền Chặt chẽ Chỉnh sửa & AI Viết lại Wiki (`ChatbotWorkspace.tsx`, `WikiNotesTab.tsx` & `views.py`):
+          + **Người dùng thường (USER)**: Chỉ có quyền chỉnh sửa/AI tạo lại các ghi chú Wiki thuộc chính tài liệu/bài giảng do mình đăng tải (chính chủ). Tuyệt đối không thể sửa bài giảng của người khác.
+          + **Giáo viên (TEACHER)**: Ngoài bài giảng chính chủ, có quyền sửa các ghi chú Wiki thuộc bài giảng nằm trong thư mục mà mình quản lý (bao gồm các thư mục con đệ quy `get_user_managed_directories`).
+          + **Quản trị viên (ADMIN)**: Có toàn quyền chỉnh sửa và tái tạo mọi ghi chú Wiki trên hệ thống.
+
+
+
+        - Khóa Độc Quyền Tab Cài Đặt & API Reprocess cho ADMIN (`ChatbotWorkspace.tsx` & `views.py`): Tab "Cài đặt" chỉ hiển thị đối với tài khoản Quản trị viên (ADMIN). Tất cả các API cấu hình hệ thống, AI RAG Dashboard và nút chạy lại tri thức đều bị khóa và bảo vệ chặt chẽ bởi quyền ADMIN.
+        - Triển khai Phễu Lọc Re-ranking 2 Giai đoạn (2-Stage Re-ranking Funnel) trong `graph_rag_service.py`:
+          + **Giai đoạn 1**: Mở rộng phễu ứng viên thu thập Top 20 Candidate Chunks thông qua Vector Cosine Search (`CosineDistance`) và Full-Text Search (`icontains`).
+          + **Giai đoạn 2**: Chấm điểm Cross-Encoder (dùng Fuzzy Keyword Match từ đơn & thưởng điểm Bigram N-gram Phrase Bonus cho các cụm từ ghép dài như *"nhật ký"*, *"sức khỏe 30 ngày"*).
+          + **Cắt lọc Top 5**: Cắt đúng Top 5 Chunks có điểm Re-rank cao nhất và tự động sắp xếp lại theo `chunk_index` tăng dần tự nhiên.
+        - Xây dựng Tệp Logging Thực thi RAG (`doc/chatbot_rag_execution.log`): Ghi chi tiết thời gian, Session ID, Intent, các Nút Đồ thị Highlight, danh sách exact Semantic Chunks nạp vào Prompt và Câu trả lời của LLM.
+        - Tối ưu hóa Ý định `STATISTICAL` (Thống kê): Đếm tổng số bài giảng bằng Backend ORM, xếp hạng Top 10 theo `average_rating` -> `total_ratings` -> `created_at`, và trình bày dạng Bảng Markdown 3 Cột ngắn gọn (`Hạng | Tên Bài Giảng | Đánh Giá / Trạng Thái`).
+        - Tối ưu hóa Ý định `FOCUS_QA` & System Prompt: Xóa bỏ mẫu câu rác ép lặp dư thừa (*"Tài liệu không đề cập..."*), chỉ thị LLM ưu tiên trích xuất chính xác 100% nội dung từ ngữ cảnh RAG và các Semantic Chunks.
+        - Tùy chỉnh API Model Selection & Combobox (`SettingsTab.tsx` & `llm_runner.py`): Xóa bỏ việc map tên mô hình cứng, loại bỏ log thử nghiệm dư thừa (`📌 [Gemini Auto-Discovery]` và `google.generativeai`), cho phép gửi đúng tên mô hình được chọn/nhập tùy chỉnh trên Combobox.
+        - Cải tiến Trích dẫn Chunk & Tự động Cuộn Highlight Văn bản Bài giảng (`views.py`, `useKmsApp.ts`, `ChatTab.tsx`, `MarkdownViewer.tsx`):
+          + Cập nhật System Prompt `FOCUS_QA`: Chỉ thị LLM đính kèm liên kết trích dẫn TỐI ĐA 1 LẦN duy nhất ở cuối câu hoặc phần tóm tắt chính (ngăn lặp lại nút trích dẫn ở từng dòng gây rác giao diện). Tên nút hiển thị ngắn gọn dưới 30 ký tự (`displayLinkText`).
+          + Bộ lọc Highlight cụm từ chính xác (`MarkdownViewer.tsx`): Bổ sung danh sách Stopwords loại bỏ từ đơn rác (*học, sinh, bản, thân, của, giá...*), ưu tiên bôi màu vàng chói nổi bật (`<mark>`) liền mạch đúng cụm từ khóa nguyên bản.
+          + Xử lý Lỗi Gemini API HTTP 403 Forbidden (`llm_runner.py`): Tự động bắt lỗi API Key bị vô hiệu hóa / hết hạn ngạch quota từ Google API và hiển thị thông báo hướng dẫn thay thế Key trực quan trên giao diện Chatbot.
+
+
+
 

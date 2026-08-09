@@ -53,11 +53,34 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = ({
   fetchPendingApprovals,
   fetchAllEditHistories
 }) => {
-  const [approvalActiveTab, setApprovalActiveTab] = useState<'pending' | 'history'>('pending');
+  const [approvalActiveTab, setApprovalActiveTab] = useState<'pending' | 'approval_log' | 'history'>('pending');
   const [selectedApproval, setSelectedApproval] = useState<any | null>(null);
   const [selectedEditHistory, setSelectedEditHistory] = useState<any | null>(null);
   const [feedback, setFeedback] = useState<string>('');
   const [editHistoryFeedback, setEditHistoryFeedback] = useState<string>('');
+
+  const [approvalHistoryLogs, setApprovalHistoryLogs] = useState<any[]>([]);
+  const [loadingApprovalLogs, setLoadingApprovalLogs] = useState<boolean>(false);
+  const [approvalLogFilter, setApprovalLogFilter] = useState<'ALL' | 'APPROVED' | 'AUTO' | 'REJECTED'>('ALL');
+
+  const fetchApprovalHistoryLogs = async () => {
+    if (!currentUser) return;
+    setLoadingApprovalLogs(true);
+    try {
+      const res = await axios.get(`/api/approval-requests/?status=ALL&user_id=${currentUser.id}`);
+      setApprovalHistoryLogs(res.data);
+    } catch (err) {
+      console.error('Error fetching approval history logs:', err);
+    } finally {
+      setLoadingApprovalLogs(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open && approvalActiveTab === 'approval_log') {
+      fetchApprovalHistoryLogs();
+    }
+  }, [open, approvalActiveTab]);
 
   const handleActionApproval = async (reqId: number, action: 'APPROVE' | 'REJECT', currentFeedback: string = '') => {
     if (!currentUser) return;
@@ -133,7 +156,7 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = ({
             <button
               type="button"
               onClick={() => setApprovalActiveTab('pending')}
-              className={`px-6 py-3 text-sm font-bold border-b-2 transition-all cursor-pointer ${
+              className={`px-5 py-3 text-sm font-bold border-b-2 transition-all cursor-pointer ${
                 approvalActiveTab === 'pending'
                   ? 'border-amber-600 text-amber-700'
                   : 'border-transparent text-gray-500 hover:text-gray-700'
@@ -143,8 +166,19 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setApprovalActiveTab('approval_log')}
+              className={`px-5 py-3 text-sm font-bold border-b-2 transition-all cursor-pointer ${
+                approvalActiveTab === 'approval_log'
+                  ? 'border-blue-600 text-blue-700'
+                  : 'border-transparent text-gray-500 hover:text-gray-700'
+              }`}
+            >
+              📋 Lịch sử xét duyệt đăng/sửa
+            </button>
+            <button
+              type="button"
               onClick={() => setApprovalActiveTab('history')}
-              className={`px-6 py-3 text-sm font-bold border-b-2 transition-all cursor-pointer ${
+              className={`px-5 py-3 text-sm font-bold border-b-2 transition-all cursor-pointer ${
                 approvalActiveTab === 'history'
                   ? 'border-amber-600 text-amber-700'
                   : 'border-transparent text-gray-500 hover:text-gray-700'
@@ -190,15 +224,27 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = ({
                   ) : (
                     pendingApprovals.map((req: any) => {
                       const isSelected = selectedApproval && selectedApproval.id === req.id;
+                      const isEditReq = req.effective_request_type === 'EDIT' || req.request_type === 'EDIT';
                       return (
                         <div
                           key={req.id}
                           onClick={() => { setSelectedApproval(req); setFeedback(req.feedback || ''); }}
                           className={`p-3 rounded-xl border transition-all cursor-pointer ${isSelected
-                              ? 'border-amber-500 bg-amber-50 shadow-sm'
+                              ? (isEditReq ? 'border-purple-500 bg-purple-50 shadow-sm' : 'border-amber-500 bg-amber-50 shadow-sm')
                               : 'border-gray-200 hover:border-amber-300 hover:bg-amber-50/30'
                             }`}
                         >
+                          <div className="flex items-center gap-1.5 mb-1.5">
+                            {isEditReq ? (
+                              <span className="px-2 py-0.5 bg-purple-100 text-purple-800 border border-purple-200 rounded text-[10px] font-bold flex items-center gap-1">
+                                ✏️ Chỉnh sửa cần duyệt lại
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 bg-blue-100 text-blue-800 border border-blue-200 rounded text-[10px] font-bold flex items-center gap-1">
+                                ✨ Đăng lần đầu
+                              </span>
+                            )}
+                          </div>
                           <p className="font-semibold text-gray-900 text-sm truncate">{req.lesson_plan_title}</p>
                           <p className="text-xs text-gray-400 mt-0.5">👤 {req.requester_name || 'Người dùng'}</p>
                           <div className="flex items-center gap-1.5 mt-1.5">
@@ -230,15 +276,30 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = ({
                         ← Quay lại danh sách
                       </button>
                       {/* Title & meta */}
-                      <div className="bg-amber-50 border border-amber-100 rounded-xl p-4">
-                        <p className="text-xs font-semibold text-amber-700 uppercase tracking-wider mb-1">Chi tiết yêu cầu xét duyệt</p>
-                        <h5 className="font-bold text-gray-900 text-lg leading-snug">{selectedApproval.lesson_plan_title}</h5>
-                        <p className="text-sm text-gray-500 mt-1">
-                          Gửi bởi: <strong className="text-gray-700">{selectedApproval.requester_name}</strong>
-                          {' '}vào thư mục <strong className="text-gray-700">{selectedApproval.target_directory_name}</strong>
-                          {' '}· {new Date(selectedApproval.created_at).toLocaleDateString('vi-VN')}
-                        </p>
-                      </div>
+                      {(() => {
+                        const isEditSelected = selectedApproval.effective_request_type === 'EDIT' || selectedApproval.request_type === 'EDIT';
+                        return (
+                          <div className={`border rounded-xl p-4 ${isEditSelected ? 'bg-purple-50/70 border-purple-200' : 'bg-amber-50 border-amber-100'}`}>
+                            <div className="flex items-center gap-2 mb-2">
+                              {isEditSelected ? (
+                                <span className="px-2.5 py-0.5 bg-purple-600 text-white rounded-md text-[11px] font-black uppercase tracking-wider shadow-xs">
+                                  ✏️ Yêu cầu xét duyệt chỉnh sửa bài giảng
+                                </span>
+                              ) : (
+                                <span className="px-2.5 py-0.5 bg-blue-600 text-white rounded-md text-[11px] font-black uppercase tracking-wider shadow-xs">
+                                  ✨ Yêu cầu xét duyệt bài giảng đăng lần đầu
+                                </span>
+                              )}
+                            </div>
+                            <h5 className="font-bold text-gray-900 text-lg leading-snug">{selectedApproval.lesson_plan_title}</h5>
+                            <p className="text-sm text-gray-500 mt-1">
+                              Gửi bởi: <strong className="text-gray-700">{selectedApproval.requester_name}</strong>
+                              {' '}vào thư mục <strong className="text-gray-700">{selectedApproval.target_directory_name}</strong>
+                              {' '}· {new Date(selectedApproval.created_at).toLocaleDateString('vi-VN')}
+                            </p>
+                          </div>
+                        );
+                      })()}
 
                       {/* Info grid */}
                       <div className="grid grid-cols-2 gap-3">
@@ -353,6 +414,157 @@ export const ApprovalModal: React.FC<ApprovalModalProps> = ({
                 )}
               </div>
             </>
+          ) : approvalActiveTab === 'approval_log' ? (
+            <div className="w-full flex flex-col overflow-hidden bg-slate-50/50 p-6">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4 flex-shrink-0">
+                <div>
+                  <h4 className="font-extrabold text-slate-800 text-base m-0 flex items-center gap-2">
+                    📋 Nhật ký & Lịch sử xét duyệt tài liệu
+                  </h4>
+                  <p className="text-xs text-slate-500 m-0 mt-0.5">
+                    Ghi nhận thông tin chi tiết người duyệt, thời gian duyệt, hoặc lý do được tự động duyệt theo phân quyền.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Lọc trạng thái:</span>
+                  <select
+                    value={approvalLogFilter}
+                    onChange={(e: any) => setApprovalLogFilter(e.target.value)}
+                    className="bg-white border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value="ALL">Tất cả ({approvalHistoryLogs.length})</option>
+                    <option value="APPROVED">Thủ công: Đã duyệt ({approvalHistoryLogs.filter(l => l.status === 'APPROVED' && l.approval_mode !== 'AUTO').length})</option>
+                    <option value="AUTO">⚡ Tự động duyệt ({approvalHistoryLogs.filter(l => l.approval_mode === 'AUTO').length})</option>
+                    <option value="REJECTED">Từ chối ({approvalHistoryLogs.filter(l => l.status === 'REJECTED').length})</option>
+                  </select>
+                  <button
+                    onClick={fetchApprovalHistoryLogs}
+                    disabled={loadingApprovalLogs}
+                    className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 rounded-xl text-xs font-bold transition-all disabled:opacity-50 cursor-pointer"
+                  >
+                    🔄 Tải lại
+                  </button>
+                </div>
+              </div>
+
+              {/* Log Items Grid */}
+              <div className="overflow-y-auto flex-grow space-y-3 pr-1">
+                {loadingApprovalLogs && approvalHistoryLogs.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center p-12 text-slate-500 gap-2">
+                    <div className="w-8 h-8 border-3 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
+                    <span className="text-xs font-bold">Đang tải nhật ký xét duyệt...</span>
+                  </div>
+                ) : approvalHistoryLogs.length === 0 ? (
+                  <div className="text-center py-12 bg-white rounded-2xl border border-slate-200 text-slate-400">
+                    <span className="text-4xl block mb-2">📋</span>
+                    <p className="text-sm font-bold m-0">Chưa có lịch sử xét duyệt nào.</p>
+                  </div>
+                ) : (
+                  approvalHistoryLogs
+                    .filter(log => {
+                      if (approvalLogFilter === 'APPROVED') return log.status === 'APPROVED' && log.approval_mode !== 'AUTO';
+                      if (approvalLogFilter === 'AUTO') return log.approval_mode === 'AUTO';
+                      if (approvalLogFilter === 'REJECTED') return log.status === 'REJECTED';
+                      return true;
+                    })
+                    .map((log: any) => {
+                      const isAuto = log.approval_mode === 'AUTO';
+                      const isApproved = log.status === 'APPROVED';
+                      const isRejected = log.status === 'REJECTED';
+                      const isEdit = log.effective_request_type === 'EDIT' || log.request_type === 'EDIT';
+
+                      return (
+                        <div key={log.id} className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-2xs hover:shadow-xs transition-all space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              {isAuto ? (
+                                <span className="px-2.5 py-1 bg-blue-100 text-blue-800 border border-blue-200 rounded-lg text-xs font-black flex items-center gap-1 shadow-2xs">
+                                  ⚡ TỰ ĐỘNG DUYỆT
+                                </span>
+                              ) : isApproved ? (
+                                <span className="px-2.5 py-1 bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg text-xs font-black flex items-center gap-1 shadow-2xs">
+                                  ✅ ĐÃ PHÊ DUYỆT THỦ CÔNG
+                                </span>
+                              ) : isRejected ? (
+                                <span className="px-2.5 py-1 bg-rose-100 text-rose-800 border border-rose-200 rounded-lg text-xs font-black flex items-center gap-1 shadow-2xs">
+                                  ❌ ĐÃ TỪ CHỐI
+                                </span>
+                              ) : (
+                                <span className="px-2.5 py-1 bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-xs font-black flex items-center gap-1 shadow-2xs">
+                                  ⏳ ĐANG CHỜ PHÊ DUYỆT
+                                </span>
+                              )}
+
+                              {isEdit ? (
+                                <span className="px-2 py-0.5 bg-purple-100 text-purple-800 border border-purple-200 rounded text-[10px] font-bold">
+                                  ✏️ Chỉnh sửa bài giảng
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 bg-cyan-100 text-cyan-800 border border-cyan-200 rounded text-[10px] font-bold">
+                                  ✨ Đăng lần đầu
+                                </span>
+                              )}
+                            </div>
+
+                            <span className="text-xs font-semibold text-slate-400">
+                              🕒 {new Date(log.updated_at || log.created_at).toLocaleString('vi-VN')}
+                            </span>
+                          </div>
+
+                          <div>
+                            <h5 className="font-extrabold text-slate-900 text-base m-0 leading-snug">{log.lesson_plan_title}</h5>
+                            <p className="text-xs text-slate-500 m-0 mt-1 flex flex-wrap items-center gap-3">
+                              <span>👤 Người gửi/Tác giả: <strong className="text-slate-800">{log.requester_name || 'N/A'}</strong> <span className="text-[10px] bg-slate-100 px-1.5 py-0.5 rounded text-slate-600 font-semibold">({log.requester_role_display || 'N/A'})</span></span>
+                              <span>•</span>
+                              <span>📁 Thư mục đích: <strong className="text-slate-800">{log.target_directory_name || 'Công khai'}</strong></span>
+                            </p>
+                          </div>
+
+                          {/* Audit Approval info block */}
+                          <div className={`p-3 rounded-xl border text-xs leading-relaxed ${
+                            isAuto ? 'bg-blue-50/70 border-blue-150 text-blue-900' :
+                            isApproved ? 'bg-emerald-50/70 border-emerald-150 text-emerald-900' :
+                            isRejected ? 'bg-rose-50/70 border-rose-150 text-rose-900' :
+                            'bg-amber-50/70 border-amber-150 text-amber-900'
+                          }`}>
+                            {isAuto ? (
+                              <div>
+                                <p className="font-extrabold m-0 text-blue-900 flex items-center gap-1.5">
+                                  ⚡ {log.auto_approval_reason || 'Bài giảng được hệ thống tự động phê duyệt do người đăng sở hữu quyền quản trị/quản lý thư mục.'}
+                                </p>
+                                <p className="m-0 mt-1 text-[11px] text-blue-700">
+                                  Tác giả: <strong>{log.requester_name}</strong> — Vai trò hệ thống: <strong>{log.requester_role_display}</strong>
+                                </p>
+                              </div>
+                            ) : isApproved ? (
+                              <div>
+                                <p className="font-extrabold m-0 text-emerald-950">
+                                  ✅ Người thực hiện duyệt: <strong className="text-emerald-900">{log.approver_name || 'Quản trị viên'}</strong> <span className="text-[10px] bg-emerald-100 px-1.5 py-0.5 rounded text-emerald-800">({log.approver_role_display || 'ADMIN'})</span>
+                                </p>
+                                {log.feedback && <p className="m-0 mt-1 italic text-emerald-800">Ý kiến nhận xét: "{log.feedback}"</p>}
+                              </div>
+                            ) : isRejected ? (
+                              <div>
+                                <p className="font-extrabold m-0 text-rose-950">
+                                  ❌ Người thực hiện từ chối: <strong className="text-rose-900">{log.approver_name || 'Quản trị viên'}</strong> <span className="text-[10px] bg-rose-100 px-1.5 py-0.5 rounded text-rose-800">({log.approver_role_display || 'ADMIN'})</span>
+                                </p>
+                                <p className="m-0 mt-1 font-semibold text-rose-800">Lý do từ chối: "{log.feedback || 'Không có phản hồi chi tiết.'}"</p>
+                              </div>
+                            ) : (
+                              <div>
+                                <p className="font-semibold m-0 text-amber-900">
+                                  ⏳ Yêu cầu đang nằm trong danh sách chờ người quản trị xét duyệt.
+                                </p>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                )}
+              </div>
+            </div>
           ) : (
             <>
               {/* HISTORIES VIEW */}

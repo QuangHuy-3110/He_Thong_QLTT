@@ -1239,6 +1239,9 @@ export function useKmsApp() {
   const handleViewLessonDetail = (lesson: any, highlightQuery: string = '') => {
     setSelectedLessonForDetail(lesson);
     setLessonHighlightQuery(highlightQuery);
+    if (highlightQuery && setDetailActiveTab) {
+      setDetailActiveTab('document');
+    }
   };
 
   const handleSearch = (e: React.FormEvent) => {

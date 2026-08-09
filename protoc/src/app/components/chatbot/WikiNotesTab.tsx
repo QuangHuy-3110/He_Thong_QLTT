@@ -34,6 +34,8 @@ interface WikiNotesTabProps {
   lessonPlans: any[];
   fetchObsidianLessonNotes: (lessonId: number) => void;
   loadingNotesList: boolean;
+  handleCreateWikiNote: (name: string, description: string, targetLessonId: number) => Promise<boolean>;
+  handleDeleteWikiNote: () => void;
 }
 
 interface LessonSearchComboboxProps {
@@ -169,7 +171,21 @@ export default function WikiNotesTab({
   lessonPlans,
   fetchObsidianLessonNotes,
   loadingNotesList,
+  handleCreateWikiNote,
+  handleDeleteWikiNote,
 }: WikiNotesTabProps) {
+  const [showAddModal, setShowAddModal] = React.useState(false);
+  const [newConceptName, setNewConceptName] = React.useState('');
+  const [newConceptDesc, setNewConceptDesc] = React.useState('');
+  const [submittingAdd, setSubmittingAdd] = React.useState(false);
+
+  const activeLessonForAdd = wikiFilterMode === 'lesson' 
+    ? lessonPlans.find(l => l.id === focusLessonId) 
+    : wikiFilterMode === 'select' 
+      ? lessonPlans.find(l => l.id === selectedWikiLessonId) 
+      : null;
+
+  const canAddWikiNote = !!activeLessonForAdd && checkHasEditPermission();
   return (
     <div style={{ flexGrow: 1, display: 'flex', overflow: 'hidden', height: '100%', minHeight: 0 }}>
       {/* Left Side: Wiki Notes List */}
@@ -199,7 +215,10 @@ export default function WikiNotesTab({
               {focusLessonId && (
                 <button
                   type="button"
-                  onClick={() => setWikiFilterMode('lesson')}
+                  onClick={() => {
+                    setWikiFilterMode('lesson');
+                    setSelectedObsidianNote(null);
+                  }}
                   style={{
                     padding: '5px 2px',
                     borderRadius: '4px',
@@ -222,7 +241,10 @@ export default function WikiNotesTab({
               )}
               <button
                 type="button"
-                onClick={() => setWikiFilterMode('select')}
+                onClick={() => {
+                  setWikiFilterMode('select');
+                  setSelectedObsidianNote(null);
+                }}
                 style={{
                   padding: '5px 2px',
                   borderRadius: '4px',
@@ -244,7 +266,10 @@ export default function WikiNotesTab({
               </button>
               <button
                 type="button"
-                onClick={() => setWikiFilterMode('all')}
+                onClick={() => {
+                  setWikiFilterMode('all');
+                  setSelectedObsidianNote(null);
+                }}
                 style={{
                   padding: '5px 2px',
                   borderRadius: '4px',
@@ -278,49 +303,114 @@ export default function WikiNotesTab({
               />
             )}
 
-            {/* Real-time Search input */}
-            <div style={{ position: 'relative' }}>
-              <input
-                type="text"
-                placeholder={(!selectedWikiLessonId && wikiFilterMode === 'select') ? "Vui lòng chọn bài giảng trước..." : "Tìm thực thể/ghi chú (real-time)..."}
-                value={wikiSearchQuery}
-                disabled={!selectedWikiLessonId && wikiFilterMode === 'select'}
-                onChange={(e) => setWikiSearchQuery(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '6px 10px 6px 28px',
-                  borderRadius: '8px',
-                  border: '1px solid #cbd5e1',
-                  fontSize: '11px',
-                  background: (!selectedWikiLessonId && wikiFilterMode === 'select') ? '#f1f5f9' : '#ffffff',
-                  color: (!selectedWikiLessonId && wikiFilterMode === 'select') ? '#94a3b8' : '#334155',
-                  cursor: (!selectedWikiLessonId && wikiFilterMode === 'select') ? 'not-allowed' : 'text',
-                  outline: 'none',
-                  boxSizing: 'border-box',
-                }}
-              />
-              <span style={{ position: 'absolute', left: '8px', top: '50%', transform: 'translateY(-50%)', fontSize: '11px', pointerEvents: 'none' }}>🔍</span>
-              {wikiSearchQuery && (
+            {/* Real-time Search input & Add Button */}
+            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+              <div style={{ position: 'relative', flex: 1 }}>
+                <input
+                  type="text"
+                  placeholder={(!selectedWikiLessonId && wikiFilterMode === 'select') ? "Vui lòng chọn bài giảng trước..." : "Tìm thực thể/ghi chú..."}
+                  value={wikiSearchQuery}
+                  disabled={!selectedWikiLessonId && wikiFilterMode === 'select'}
+                  onChange={(e) => setWikiSearchQuery(e.target.value)}
+                  style={{
+                    width: '100%',
+                    padding: '6px 10px 6px 28px',
+                    fontSize: '11px',
+                    borderRadius: '6px',
+                    border: '1px solid #cbd5e1',
+                    background: (!selectedWikiLessonId && wikiFilterMode === 'select') ? '#f1f5f9' : '#ffffff',
+                    color: '#334155',
+                    outline: 'none',
+                    transition: 'all 0.15s'
+                  }}
+                />
+                <span style={{ position: 'absolute', left: '8px', top: '50%', transform: 'translateY(-50%)', fontSize: '11px', pointerEvents: 'none' }}>🔍</span>
+                {wikiSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setWikiSearchQuery('')}
+                    style={{
+                      position: 'absolute',
+                      right: '8px',
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      border: 'none',
+                      background: 'none',
+                      color: '#94a3b8',
+                      cursor: 'pointer',
+                      fontSize: '10px',
+                      padding: 0
+                    }}
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+              {canAddWikiNote && (
                 <button
                   type="button"
-                  onClick={() => setWikiSearchQuery('')}
-                  style={{
-                    position: 'absolute',
-                    right: '8px',
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    border: 'none',
-                    background: 'none',
-                    color: '#94a3b8',
-                    cursor: 'pointer',
-                    fontSize: '10px',
-                    padding: 0
+                  onClick={() => {
+                    setNewConceptName('');
+                    setNewConceptDesc('');
+                    setShowAddModal(true);
                   }}
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: '6px',
+                    border: 'none',
+                    background: 'linear-gradient(135deg, #3b82f6 0%, #2563eb 100%)',
+                    color: '#fff',
+                    fontSize: '10px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    boxShadow: '0 1px 2px rgba(37,99,235,0.2)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '3px'
+                  }}
+                  title={`Thêm ghi chú Wiki mới cho bài giảng '${activeLessonForAdd?.title}'`}
                 >
-                  ✕
+                  ➕ Thêm
                 </button>
               )}
             </div>
+            
+            {showAddModal && (
+              <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999 }}>
+                <div style={{ background: '#fff', padding: '20px', borderRadius: '12px', width: '90%', maxWidth: '400px', boxShadow: '0 10px 25px rgba(0,0,0,0.2)' }}>
+                  <h3 style={{ margin: '0 0 16px 0', fontSize: '14px' }}>Thêm Wiki Note mới</h3>
+                  <input
+                    placeholder="Tên thực thể/ghi chú..."
+                    value={newConceptName}
+                    onChange={(e) => setNewConceptName(e.target.value)}
+                    style={{ width: '100%', marginBottom: '10px', padding: '8px', borderRadius: '4px', border: '1px solid #cbd5e1', fontSize: '12px', boxSizing: 'border-box' }}
+                  />
+                  <textarea
+                    placeholder="Nội dung mô tả (Markdown)..."
+                    value={newConceptDesc}
+                    onChange={(e) => setNewConceptDesc(e.target.value)}
+                    rows={6}
+                    style={{ width: '100%', marginBottom: '16px', padding: '8px', borderRadius: '4px', border: '1px solid #cbd5e1', fontSize: '12px', boxSizing: 'border-box', resize: 'vertical' }}
+                  />
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                    <button onClick={() => setShowAddModal(false)} style={{ padding: '6px 12px', fontSize: '11px', cursor: 'pointer' }}>Hủy</button>
+                    <button
+                      disabled={submittingAdd || !newConceptName || !newConceptDesc}
+                      onClick={async () => {
+                        setSubmittingAdd(true);
+                        await handleCreateWikiNote(newConceptName, newConceptDesc, activeLessonForAdd!.id);
+                        setSubmittingAdd(false);
+                        setShowAddModal(false);
+                      }}
+                      style={{ padding: '6px 12px', fontSize: '11px', background: '#3b82f6', color: '#fff', border: 'none', borderRadius: '4px', cursor: 'pointer' }}
+                    >
+                      {submittingAdd ? 'Đang tạo...' : 'Tạo ghi chú'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
           <div style={{ flexGrow: 1, overflowY: 'auto', overscrollBehavior: 'contain', padding: '8px', display: 'flex', flexDirection: 'column', gap: '5px', position: 'relative', minHeight: '100px' }}>
             {loadingNotesList && currentNotes.length === 0 ? (
@@ -462,7 +552,7 @@ export default function WikiNotesTab({
                   )}
                 </div>
 
-                {/* Edit & Action Controls */}
+                {/* Edit & Action Controls (Chỉ hiển thị với Admin, Tác giả hoặc Quản lý thư mục) */}
                 {checkHasEditPermission() && (
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginLeft: '12px', flexShrink: 0 }}>
                     {isEditingWiki ? (
@@ -533,14 +623,13 @@ export default function WikiNotesTab({
                         </button>
                         <button
                           type="button"
-                          onClick={handleRegenerateWikiNote}
-                          disabled={regeneratingWiki}
+                          onClick={handleDeleteWikiNote}
                           style={{
                             padding: '5px 8px',
                             borderRadius: '6px',
-                            border: '1px solid #bfdbfe',
-                            background: '#eff6ff',
-                            color: '#2563eb',
+                            border: '1px solid #fecaca',
+                            background: '#fef2f2',
+                            color: '#dc2626',
                             fontSize: '10px',
                             fontWeight: 700,
                             cursor: 'pointer',
@@ -549,26 +638,7 @@ export default function WikiNotesTab({
                             gap: '2px'
                           }}
                         >
-                          {regeneratingWiki ? 'Đang tạo...' : '🧠 AI Tạo lại'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleFetchWikiHistory}
-                          style={{
-                            padding: '5px 8px',
-                            borderRadius: '6px',
-                            border: '1px solid #e2e8f0',
-                            background: '#f8fafc',
-                            color: '#64748b',
-                            fontSize: '10px',
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '2px'
-                          }}
-                        >
-                          ⏳ Lịch sử
+                          🗑️ Xóa
                         </button>
                       </>
                     )}

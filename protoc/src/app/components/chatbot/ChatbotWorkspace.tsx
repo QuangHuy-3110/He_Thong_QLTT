@@ -271,7 +271,14 @@ export default function ChatbotWorkspace({
 
   const cleanContentStr = useCallback((content: string) => {
     if (!content) return '';
-    return content.replace(/^---[\s\S]*?---\s*/, '');
+    // Loại bỏ YAML front matter
+    let cleaned = content.replace(/^---[\s\S]*?---\s*/, '');
+    // Tự động loại bỏ các dòng bị trùng lặp tiêu đề "## Các bài học liên quan:"
+    const parts = cleaned.split(/(?=## Các bài học liên quan:)/g);
+    if (parts.length > 2) {
+      cleaned = parts[0] + parts[1];
+    }
+    return cleaned;
   }, []);
 
   const [activeRetrievedNodeIds, setActiveRetrievedNodeIds] = useState<string[]>([]);
@@ -442,9 +449,10 @@ export default function ChatbotWorkspace({
         : `Cuộc trò chuyện mới ${new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}`;
       
       const res = await axios.post('/api/chat-sessions/', {
+        user_id: currentUser.id,
         user: currentUser.id,
         title,
-        lesson_plan: lessonId || null
+        lesson_plan_id: lessonId || null
       });
       
       setSessions(prev => [res.data, ...prev]);
@@ -594,25 +602,64 @@ export default function ChatbotWorkspace({
     return () => clearInterval(interval);
   }, [isOpen]);
 
-  // Check user permission
-  const checkHasEditPermission = () => {
+  // Check user permission (Admin, Owner of lesson, or Directory Manager for Teachers)
+  const checkHasEditPermission = useCallback(() => {
     if (!currentUser) return false;
-    return currentUser.role === 'ADMIN' || currentUser.role === 'TEACHER';
-  };
+    if (currentUser.role === 'ADMIN') return true;
+
+    // Lấy danh sách bài giảng người dùng sở hữu
+    const userOwnedLessons = (lessonPlans || []).filter((l: any) => {
+      const creatorId = typeof l.creator === 'object' ? l.creator?.id : l.creator;
+      return creatorId === currentUser.id;
+    });
+
+    // A. Chế độ lọc theo Bài Giảng Này ('lesson')
+    if (wikiFilterMode === 'lesson' && focusLessonId) {
+      return userOwnedLessons.some((l: any) => l.id === focusLessonId);
+    }
+
+    // B. Chế độ lọc Chọn Bài Giảng ('select')
+    if (wikiFilterMode === 'select' && selectedWikiLessonId) {
+      return userOwnedLessons.some((l: any) => l.id === selectedWikiLessonId);
+    }
+
+    // C. Chế độ Xem Toàn Bộ Hệ Thống ('all') hoặc khi đang chọn 1 ghi chú cụ thể
+    if (selectedObsidianNote) {
+      const cleanFileName = (selectedObsidianNote.filename || '').replace(/\.md$/i, '').toLowerCase().trim();
+      const cleanNoteTitle = (selectedObsidianNote.title || '').toLowerCase().trim();
+      const noteContent = (obsidianNoteContent || '').toLowerCase();
+
+      for (const lesson of userOwnedLessons) {
+        const lessonTitle = (lesson.title || '').toLowerCase().trim();
+        if (!lessonTitle) continue;
+
+        // Nếu file note chính trùng với tên bài giảng của chính người dùng
+        if (cleanFileName === lessonTitle || cleanNoteTitle === lessonTitle) return true;
+
+        // Nếu là note khái niệm liên kết đến bài giảng chính chủ của người dùng
+        if (noteContent && (noteContent.includes(`[[${lessonTitle}]]`) || noteContent.includes(lessonTitle))) {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }, [currentUser, wikiFilterMode, focusLessonId, selectedWikiLessonId, selectedObsidianNote, obsidianNoteContent, lessonPlans]);
 
   const wasOpenRef = useRef(false);
 
-  // Sync internal focusLessonId state when the prop changes from the parent
+  // Sync internal focusLessonId state & wikiFilterMode when prop changes or chatbot reopens
   useEffect(() => {
     if (isOpen) {
-      if (!wasOpenRef.current) {
-        // If chatbot was closed/minimized and just opened, sync automatically to the active card context
+      if (initialFocusLessonId) {
         setFocusLessonIdState(initialFocusLessonId);
+        setWikiFilterMode('lesson');
+      }
+      if (!wasOpenRef.current) {
         setPendingSyncLessonId(null);
         setShowSyncBanner(false);
       } else {
-        // If chatbot was already open and user switched cards, offer manual sync suggestion
-        if (initialFocusLessonId !== focusLessonId) {
+        if (initialFocusLessonId && initialFocusLessonId !== focusLessonId) {
           setPendingSyncLessonId(initialFocusLessonId);
           setShowSyncBanner(true);
         } else {
@@ -621,8 +668,10 @@ export default function ChatbotWorkspace({
         }
       }
     } else {
-      // If chatbot is closed/hidden, sync immediately in background
-      setFocusLessonIdState(initialFocusLessonId);
+      if (initialFocusLessonId) {
+        setFocusLessonIdState(initialFocusLessonId);
+        setWikiFilterMode('lesson');
+      }
       setPendingSyncLessonId(null);
       setShowSyncBanner(false);
     }
@@ -855,6 +904,7 @@ export default function ChatbotWorkspace({
       await axios.put('/api/obsidian/notes/save/', {
         filename: selectedObsidianNote.filename,
         content: wikiEditText,
+        user_id: currentUser?.id,
         edited_by: currentUser?.full_name || currentUser?.username || 'Giaovien'
       });
       setIsEditingWiki(false);
@@ -877,6 +927,7 @@ export default function ChatbotWorkspace({
     try {
       const res = await axios.post('/api/obsidian/notes/regenerate/', {
         filename: selectedObsidianNote.filename,
+        user_id: currentUser?.id,
         ai_mode: aiMode,
         local_model: localModel,
         api_key: apiKey,
@@ -893,6 +944,56 @@ export default function ChatbotWorkspace({
       alert('Tạo lại bằng AI thất bại. Vui lòng kiểm tra API Key.');
     } finally {
       setRegeneratingWiki(false);
+    }
+  };
+
+  const handleCreateWikiNote = async (name: string, description: string, targetLessonId: number) => {
+    try {
+      const res = await axios.post('/api/obsidian/notes/create/', {
+        name,
+        description,
+        lesson_id: targetLessonId,
+        user_id: currentUser?.id
+      });
+      alert(res.data.message || 'Tạo ghi chú mới thành công!');
+      fetchObsidianNotesList();
+      if (targetLessonId) {
+        fetchObsidianLessonNotes(targetLessonId);
+      }
+      if (selectedWikiLessonId) {
+        fetchSelectedWikiLessonNotes(selectedWikiLessonId);
+      }
+      if (res.data.note) {
+        fetchNoteContent(res.data.note);
+      }
+      return true;
+    } catch (err: any) {
+      alert(err.response?.data?.error || 'Lỗi khi tạo ghi chú Wiki mới.');
+      return false;
+    }
+  };
+
+  const handleDeleteWikiNote = async () => {
+    if (!selectedObsidianNote) return;
+    if (!window.confirm(`Bạn có chắc chắn muốn XÓA hẳn ghi chú Wiki "${selectedObsidianNote.title}" không? Hành động này không thể hoàn tác!`)) return;
+    try {
+      await axios.post('/api/obsidian/notes/delete/', {
+        filename: selectedObsidianNote.filename,
+        user_id: currentUser?.id
+      });
+      alert('Đã xóa ghi chú Wiki thành công!');
+      setSelectedObsidianNote(null);
+      setObsidianNoteContent('');
+      setWikiEditText('');
+      fetchObsidianNotesList();
+      if (focusLessonId) {
+        fetchObsidianLessonNotes(focusLessonId);
+      }
+      if (selectedWikiLessonId) {
+        fetchSelectedWikiLessonNotes(selectedWikiLessonId);
+      }
+    } catch (err: any) {
+      alert(err.response?.data?.error || 'Lỗi khi xóa ghi chú Wiki.');
     }
   };
 
@@ -1472,8 +1573,10 @@ export default function ChatbotWorkspace({
                 onClick={() => {
                   setIsOpen(false);
                   setActiveSession(null);
-                  setFocusLessonIdState(null);
-                  if (setFocusLessonId) setFocusLessonId(null);
+                  if (!initialFocusLessonId) {
+                    setFocusLessonIdState(null);
+                    if (setFocusLessonId) setFocusLessonId(null);
+                  }
                 }}
                 style={{
                   background: 'none',
@@ -1602,6 +1705,8 @@ export default function ChatbotWorkspace({
                 lessonPlans={lessonPlans}
                 fetchObsidianLessonNotes={fetchObsidianLessonNotes}
                 loadingNotesList={loadingNotesList}
+                handleCreateWikiNote={handleCreateWikiNote}
+                handleDeleteWikiNote={handleDeleteWikiNote}
               />
             )}
 

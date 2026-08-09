@@ -179,7 +179,8 @@ export default function ChatTab({
           elements.push(renderTextWithBold(textSegment, `text-${keyCounter++}`));
         }
 
-        const linkText = match[1];
+        const rawLinkText = match[1];
+        const displayLinkText = rawLinkText.length > 28 ? `${rawLinkText.slice(0, 26)}...` : rawLinkText;
         const lessonId = parseInt(match[3]);
         const searchText = match[4] ? decodeURIComponent(match[4].replace(/\+/g, ' ')) : undefined;
 
@@ -188,7 +189,7 @@ export default function ChatTab({
         const popoverContent = (
           <div style={{ padding: '6px 8px', maxWidth: '250px', fontSize: '11px', fontFamily: 'sans-serif' }}>
             <p style={{ margin: '0 0 4px 0', fontWeight: 700, color: '#1e293b' }}>
-              📄 Tài liệu liên kết: "{linkText}"
+              📄 Tài liệu liên kết: "{rawLinkText}"
             </p>
             <p style={{ margin: '0 0 8px 0', color: '#64748b', fontSize: '10px', lineHeight: '1.4' }}>
               • Nhấp chuột trực tiếp để mở xem và tự động làm nổi bật từ khóa trong văn bản.<br/>
@@ -197,8 +198,8 @@ export default function ChatTab({
             <button
               onClick={() => {
                 const queryText = focusLesson 
-                  ? `Giải thích chi tiết cho tôi về thuật ngữ "${linkText}" trong bài học "${focusLesson.title}"?`
-                  : `Giải thích chi tiết cho tôi về thuật ngữ "${linkText}"?`;
+                  ? `Giải thích chi tiết cho tôi về thuật ngữ "${rawLinkText}" trong bài học "${focusLesson.title}"?`
+                  : `Giải thích chi tiết cho tôi về thuật ngữ "${rawLinkText}"?`;
                 handleSendMessage(queryText);
               }}
               style={{
@@ -250,15 +251,28 @@ export default function ChatTab({
                     });
                 }
               }}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 mx-0.5 my-0.5 rounded-md border text-[10px] font-bold shadow-sm hover:scale-105 active:scale-95 transition-all ${
-                isUser 
-                  ? 'bg-white/20 text-white border-white/30 hover:bg-white/30' 
-                  : 'bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100'
-              }`}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                padding: '2px 8px',
+                fontSize: '11px',
+                borderRadius: '6px',
+                background: isUser ? 'rgba(255,255,255,0.2)' : '#eff6ff',
+                color: isUser ? '#fff' : '#2563eb',
+                border: isUser ? '1px solid rgba(255,255,255,0.3)' : '1px solid #bfdbfe',
+                cursor: 'pointer',
+                verticalAlign: 'baseline',
+                maxWidth: '220px',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                fontWeight: 600,
+                gap: '4px'
+              }}
               title={targetLesson ? `Xem "${targetLesson.title}"` : "Xem tài liệu"}
             >
               <span>📄</span>
-              <span className="underline decoration-dotted underline-offset-2">{linkText}</span>
+              <span className="underline decoration-dotted underline-offset-2">{displayLinkText}</span>
               {searchText && <span className="text-[8px] opacity-70 italic">({searchText})</span>}
             </button>
           </Popover>

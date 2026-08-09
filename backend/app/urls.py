@@ -16,7 +16,7 @@ from .views import (
     SystemSettingAPIView, BackgroundTasksStatusAPIView, ObsidianStatusAPIView,
     BackgroundTasksReprocessAPIView, ObsidianNotesListAPIView, ObsidianNoteContentAPIView,
     ObsidianNotesByLessonAPIView, BackgroundTasksStopAPIView, BackgroundTasksResumeAPIView,
-    ObsidianNoteSaveAPIView, ObsidianNoteRegenerateAPIView, ObsidianNoteHistoryAPIView,
+    ObsidianNoteSaveAPIView, ObsidianNoteCreateAPIView, ObsidianNoteDeleteAPIView, ObsidianNoteRegenerateAPIView, ObsidianNoteHistoryAPIView,
     HealthCheckAPIView
 )
 
@@ -69,6 +69,8 @@ urlpatterns = [
     path('obsidian/notes/content/', ObsidianNoteContentAPIView.as_view(), name='obsidian-note-content'),
     path('obsidian/notes/by-lesson/', ObsidianNotesByLessonAPIView.as_view(), name='obsidian-notes-by-lesson'),
     path('obsidian/notes/save/', ObsidianNoteSaveAPIView.as_view(), name='obsidian-notes-save'),
+    path('obsidian/notes/create/', ObsidianNoteCreateAPIView.as_view(), name='obsidian-notes-create'),
+    path('obsidian/notes/delete/', ObsidianNoteDeleteAPIView.as_view(), name='obsidian-notes-delete'),
     path('obsidian/notes/regenerate/', ObsidianNoteRegenerateAPIView.as_view(), name='obsidian-notes-regenerate'),
     path('obsidian/notes/history/', ObsidianNoteHistoryAPIView.as_view(), name='obsidian-notes-history'),
     

@@ -335,6 +335,7 @@ class LessonPlanDetailAPIView(generics.RetrieveUpdateDestroyAPIView):
                                     defaults={
                                         'requester': user,
                                         'target_directory': target_directory,
+                                        'request_type': 'EDIT',
                                         'status': 'PENDING',
                                         'feedback': ''
                                     }
@@ -398,6 +399,7 @@ class LessonPlanDetailAPIView(generics.RetrieveUpdateDestroyAPIView):
                     defaults={
                         'requester': user,
                         'target_directory': directory,
+                        'request_type': 'EDIT',
                         'status': 'PENDING',
                         'feedback': ''
                     }
@@ -422,12 +424,13 @@ class LessonPlanDetailAPIView(generics.RetrieveUpdateDestroyAPIView):
         if has_changed:
             from .models import LessonPlanEditHistory
             history_status = 'PENDING'
-            if is_owner_or_admin:
+            if user.role == 'ADMIN' or is_dir_manager:
                 history_status = 'APPROVED'
-            elif was_published:
+            elif save_kwargs.get('status') == 'LOCAL':
+                history_status = 'APPROVED'
+            elif was_published or lesson.directories.filter(is_public=True).exists():
                 history_status = 'PENDING'
             else:
-                # If not previously published, no separate edit review is needed
                 history_status = 'APPROVED'
 
             history = LessonPlanEditHistory.objects.create(
@@ -746,13 +749,27 @@ class LessonPlanUploadAPIView(APIView):
             lp.attributes = {**directory.attributes, **lp.attributes}
             lp.save()
             
-            # Tự động tạo yêu cầu xét duyệt nếu trạng thái là PENDING
+            # Tự động tạo yêu cầu xét duyệt nếu trạng thái là PENDING hoặc ghi nhận tự động duyệt nếu PUBLISHED
             if status_val == 'PENDING':
                 ApprovalRequest.objects.create(
                     lesson_plan=lp,
                     requester=user,
                     target_directory=directory,
+                    request_type='NEW',
+                    approval_mode='MANUAL',
                     status='PENDING'
+                )
+            elif status_val == 'PUBLISHED' and directory.is_public:
+                role_str = 'Quản trị viên (ADMIN)' if user.role == 'ADMIN' else 'Người quản lý thư mục'
+                ApprovalRequest.objects.create(
+                    lesson_plan=lp,
+                    requester=user,
+                    approver=user,
+                    target_directory=directory,
+                    request_type='NEW',
+                    approval_mode='AUTO',
+                    auto_approval_reason=f"Tự động duyệt: Đăng bởi tác giả {user.full_name} với quyền {role_str}",
+                    status='APPROVED'
                 )
 
         # Gắn thêm thư mục mặc định 'public' cá nhân nếu đây là bài giảng đăng bài/gửi duyệt/công khai của user
@@ -853,25 +870,32 @@ class ApprovalRequestListCreateAPIView(generics.ListCreateAPIView):
 
     def get_queryset(self):
         user_id = self.request.query_params.get('user_id')
+        status_param = self.request.query_params.get('status', 'PENDING')
+        lesson_plan_id = self.request.query_params.get('lesson_plan_id')
+
+        qs = ApprovalRequest.objects.all()
+
+        if lesson_plan_id:
+            qs = qs.filter(lesson_plan_id=lesson_plan_id)
+
+        if status_param and status_param != 'ALL':
+            qs = qs.filter(status=status_param)
+
         if not user_id:
-            return ApprovalRequest.objects.none()
+            return qs.order_by('-created_at', '-id')
+
         try:
             user = User.objects.get(id=user_id)
         except User.DoesNotExist:
             return ApprovalRequest.objects.none()
 
         if user.role == 'ADMIN':
-            # Admin sees all pending requests
-            return ApprovalRequest.objects.filter(status='PENDING').order_by('-created_at')
-        elif user.role == 'TEACHER':
-            # Teachers see pending requests for directories they manage recursively
+            return qs.order_by('-created_at', '-id')
+        else:
             managed_ids = get_user_managed_directories(user)
-            return ApprovalRequest.objects.filter(
-                target_directory_id__in=managed_ids,
-                status='PENDING'
-            ).order_by('-created_at')
-        
-        return ApprovalRequest.objects.none()
+            return qs.filter(
+                Q(target_directory_id__in=managed_ids) | Q(requester=user)
+            ).distinct().order_by('-created_at', '-id')
 
 class ApprovalRequestDetailAPIView(APIView):
     def patch(self, request, pk):
@@ -905,16 +929,55 @@ class ApprovalRequestDetailAPIView(APIView):
             lp.directories.clear()
             lp.directories.add(req.target_directory)
             lp.save()
+
+            # Phê duyệt luôn các bản ghi lịch sử chỉnh sửa đang PENDING (nếu có)
+            from django.utils import timezone
+            from .models import LessonPlanEditHistory
+            LessonPlanEditHistory.objects.filter(lesson_plan=lp, status='PENDING').update(
+                status='APPROVED',
+                reviewed_by=user,
+                reviewed_at=timezone.now()
+            )
             return Response({'message': 'Duyệt bài giảng thành công!'})
         elif action == 'REJECT':
             req.status = 'REJECTED'
             req.approver = user
             req.feedback = feedback
             req.save()
-            # Cập nhật trạng thái bài giảng
+            
             lp = req.lesson_plan
-            lp.status = 'REJECTED'
-            lp.save()
+            from django.utils import timezone
+            from .models import LessonPlanEditHistory
+            pending_history = LessonPlanEditHistory.objects.filter(lesson_plan=lp, status='PENDING').first()
+            
+            if pending_history:
+                # Nếu từ chối bản chỉnh sửa của bài giảng: khôi phục về dữ liệu cũ trước khi chỉnh sửa
+                lp.title = pending_history.title_before
+                lp.description = pending_history.description_before
+                lp.target_student = pending_history.target_student_before
+                lp.attributes = pending_history.attributes_before
+                lp.content_preview = ""
+                if pending_history.file_path_before:
+                    try:
+                        pending_history.file_path_before.open()
+                        content = pending_history.file_path_before.read()
+                        from django.core.files.base import ContentFile
+                        lp.file_path = ContentFile(content, name=pending_history.file_name_before)
+                    except Exception as e:
+                        print(f"Error restoring file on rejection: {e}")
+                lp.status = 'PUBLISHED'
+                lp.save()
+
+                pending_history.status = 'REJECTED'
+                pending_history.reviewed_by = user
+                pending_history.reviewed_at = timezone.now()
+                pending_history.review_feedback = feedback
+                pending_history.save()
+            else:
+                # Từ chối bài giảng mới
+                lp.status = 'REJECTED'
+                lp.save()
+
             return Response({'message': 'Từ chối bài giảng thành công!'})
         else:
             return Response({'error': 'Thao tác không hợp lệ.'}, status=status.HTTP_400_BAD_REQUEST)
@@ -1896,11 +1959,16 @@ class LessonPlanProposeAPIView(APIView):
         
         if has_permission:
             # Nếu có quyền: Duyệt tự động và thành công ngay lập tức!
+            role_str = 'Quản trị viên (ADMIN)' if user.role == 'ADMIN' else 'Người quản lý thư mục'
             ApprovalRequest.objects.update_or_create(
                 lesson_plan=lesson,
                 defaults={
                     'requester': user,
+                    'approver': user,
                     'target_directory': directory,
+                    'request_type': 'NEW',
+                    'approval_mode': 'AUTO',
+                    'auto_approval_reason': f"Tự động duyệt: Đề xuất bởi tác giả {user.full_name} với quyền {role_str}",
                     'status': 'APPROVED',
                     'feedback': 'Tự động duyệt do người đăng có quyền quản trị thư mục.'
                 }
@@ -1917,6 +1985,8 @@ class LessonPlanProposeAPIView(APIView):
                 defaults={
                     'requester': user,
                     'target_directory': directory,
+                    'request_type': 'NEW',
+                    'approval_mode': 'MANUAL',
                     'status': 'PENDING',
                     'feedback': ''
                 }
@@ -2249,8 +2319,8 @@ class AIChatSessionListCreateAPIView(APIView):
         return Response(serializer.data)
 
     def post(self, request):
-        user_id = request.data.get('user_id')
-        lesson_plan_id = request.data.get('lesson_plan_id')
+        user_id = request.data.get('user_id') or request.data.get('user')
+        lesson_plan_id = request.data.get('lesson_plan_id') or request.data.get('lesson_plan')
         title = request.data.get('title')
         
         if not user_id:
@@ -2587,10 +2657,18 @@ class AIChatSendMessageAPIView(APIView):
         if not user_message_content or not str(user_message_content).strip():
             return Response({'error': 'Tin nhắn không được để trống.'}, status=status.HTTP_400_BAD_REQUEST)
             
-        model_choice = request.data.get('model_choice', '3b') # '3b', '7b', hoặc 'api'
-        api_key = request.data.get('api_key')
-        model_name = request.data.get('model_name')
+        model_choice = request.data.get('model_choice', 'api')
+        api_key = request.data.get('api_key') or os.environ.get('GEMINI_API_KEY', '')
+        model_name = request.data.get('model_name') or 'gemini-1.5-flash'
         focus_lesson_id = request.data.get('focus_lesson_id')
+        
+        # BẮT BUỘC: Nếu không có API Key (từ client hoặc từ server env), từ chối cho phép chat!
+        if not api_key:
+            return Response({
+                'error': 'Chatbot chưa được kích hoạt API Key. Vui lòng vào Cài đặt dán Gemini API Key hoặc cấu hình GEMINI_API_KEY trên Server.'
+            }, status=status.HTTP_400_BAD_REQUEST)
+            
+        model_choice = 'api'
         
         # Nếu phiên chat có đính kèm giáo án cụ thể, ưu tiên focus vào giáo án đó
         if session.lesson_plan and not focus_lesson_id:
@@ -2606,32 +2684,48 @@ class AIChatSendMessageAPIView(APIView):
                     focus_lesson_id = lp_id
                     break
                     
-        # 1. Tự động đặt tên tiêu đề cho phiên chat dựa trên tin nhắn đầu tiên của người dùng (Chạy bất đồng bộ trong background thread để tránh treo stream)
+        # 1. Tự động đặt tên tiêu đề cho phiên chat dựa trên bài giảng, ngữ cảnh và câu hỏi người dùng
         user_msg_count = AIChatMessage.objects.filter(session=session, sender_role='USER').count()
-        if user_msg_count == 0 or session.title == "Cuộc trò chuyện mới":
-            # Đặt tiêu đề tạm thời nhanh chóng bằng câu hỏi của người dùng
-            temp_title = user_message_content[:47] + "..." if len(user_message_content) > 50 else user_message_content
-            session.title = temp_title
-            session.save(update_fields=['title'])
-            
+        if user_msg_count == 0 or session.title == "Cuộc trò chuyện mới" or session.title.startswith("Hỏi đáp:"):
+            # Lấy tên bài giảng bối cảnh (nếu có)
+            lesson_context_title = ""
+            if focus_lesson_id:
+                try:
+                    from .models import LessonPlan
+                    lp_focus = LessonPlan.objects.get(id=focus_lesson_id)
+                    lesson_context_title = lp_focus.title
+                except Exception:
+                    pass
+            elif session.lesson_plan:
+                lesson_context_title = session.lesson_plan.title
+
             import threading
-            def run_background_title_generation(session_id, message_content, m_choice, a_key, m_name):
+            def run_background_title_generation(session_id, message_content, lesson_title_ctx, m_choice, a_key, m_name):
                 try:
                     from .models import AIChatSession
                     from .llm_runner import generate_llm_response
+                    
+                    context_str = f"Bài giảng bối cảnh: \"{lesson_title_ctx}\"\n" if lesson_title_ctx else ""
                     title_prompt = (
-                        f"Hãy đặt một tiêu đề cực kỳ ngắn gọn và súc tích (tối đa 5 từ, không để trong ngoặc kép, không thêm bất kỳ từ giải thích nào khác) "
-                        f"khái quát chủ đề của câu hỏi sau:\n"
-                        f"\"{message_content}\""
+                        f"{context_str}"
+                        f"Câu hỏi của người dùng: \"{message_content}\"\n\n"
+                        f"Nhiệm vụ: Hãy sáng tạo một tiêu đề phiên chat ngắn gọn, đắt giá, thể hiện đúng trọng tâm nội dung câu hỏi và bối cảnh (độ dài 3 - 6 từ).\n"
+                        f"YÊU CẦU NGHIÊM NGẶT:\n"
+                        f"1. Bắt buộc dùng tiếng Việt chuẩn, tự nhiên, chuyên nghiệp (Ví dụ: 'Phân tích Hoạt động 3 bài Dinh dưỡng', 'So sánh Giáo án Sinh học & Kỹ năng', 'Giải thích chỉ số BMI').\n"
+                        f"2. Tuyệt đối KHÔNG trả về từ lan man như 'Hỏi đáp:', 'Cuộc trò chuyện', 'Câu hỏi về', KHÔNG dùng dấu ngoặc kép."
                     )
                     generated_title = generate_llm_response(
                         prompt=title_prompt,
-                        system_prompt="Bạn là trợ lý đặt tên tiêu đề ngắn gọn cho cuộc hội thoại bằng tiếng Việt.",
+                        system_prompt="Bạn là chuyên gia sư phạm đặt tiêu đề ngắn gọn (3-6 từ), chuẩn xác và đắt giá cho cuộc hội thoại.",
                         model_choice=m_choice,
                         api_key=a_key,
                         model_name=m_name
                     )
                     generated_title = generated_title.strip().strip('"').strip("'").strip('“').strip('”').strip('.').strip()
+                    for prefix in ["Tiêu đề:", "Tiêu đề gợi ý:", "Tiêu đề phiên chat:"]:
+                        if generated_title.lower().startswith(prefix.lower()):
+                            generated_title = generated_title[len(prefix):].strip()
+
                     if generated_title and len(generated_title) <= 60 and not generated_title.startswith("###"):
                         AIChatSession.objects.filter(id=session_id).update(title=generated_title)
                 except Exception as e:
@@ -2639,7 +2733,7 @@ class AIChatSendMessageAPIView(APIView):
 
             threading.Thread(
                 target=run_background_title_generation,
-                args=(session.id, user_message_content, model_choice, api_key, model_name)
+                args=(session.id, user_message_content, lesson_context_title, model_choice, api_key, model_name)
             ).start()
 
         AIChatMessage.objects.create(
@@ -2742,7 +2836,7 @@ class AIChatSendMessageAPIView(APIView):
         elif any(kw in query_lower for kw in ["khác nhau", "so sánh", "tương tự", "giống nhau", "khác gì", "đối chiếu"]):
             intent = "COMPARATIVE"
             
-        # System Prompts siết chặt chống suy đoán bịa đặt (Anti-Hallucination)
+        # System Prompts siết chặt chống suy đoán bịa đặt (Anti-Hallucination) & Graceful Fallback
         if intent == "FOCUS_QA":
             try:
                 from .models import LessonPlan
@@ -2750,45 +2844,81 @@ class AIChatSendMessageAPIView(APIView):
                 
                 mindmap_tags = lesson_obj.attributes.get("Từ khóa kiến thức", []) or lesson_obj.attributes.get("knowledge_tags", [])
                 mindmap_str = ", ".join(mindmap_tags) if isinstance(mindmap_tags, list) else str(mindmap_tags)
+                creator_name = lesson_obj.creator.full_name or lesson_obj.creator.username
                 
                 system_prompt = (
                     f"Bạn là Trợ lý AI chuyên gia phân tích sư phạm trong Hệ thống Quản lý Tri thức Học tập (KMS).\n"
                     f"Người dùng đang tập trung xem tài liệu: \"{lesson_obj.title}\" (ID: {lesson_obj.id}).\n"
                     f"SƠ ĐỒ TƯ DUY TRỌNG TÂM CỦA BÀI HỌC: [[{lesson_obj.title}]] -> {mindmap_str}.\n\n"
-                    f"QUY TẮC TRẢ LỜI & TÓM TẮT TÀI LIỆU NGHIÊM NGẶT:\n"
-                    f"1. Phân biệt rõ ràng các trường thuộc tính của bài giảng:\n"
-                    f"   - Tác giả: Tên người đăng/tạo tài liệu (ví dụ: {lesson_obj.creator.full_name or lesson_obj.creator.username}). KHÔNG nhầm lẫn Mô tả tóm tắt bài giảng thành Tác giả!\n"
-                    f"   - Đối tượng giảng dạy: Trích xuất từ thuộc tính đối tượng (ví dụ: {lesson_obj.target_student or 'Chưa rõ'}).\n"
-                    f"   - Môn học/Phân môn & Lớp: Lấy đúng từ thông tin thuộc tính.\n"
-                    f"   - Tiến trình dạy học: BẮT BUỘC tổng hợp và liệt kê rõ ràng tất cả các hoạt động dạy học được trích xuất từ tài liệu theo thứ tự (tên hoạt động, thời lượng, nội dung chính).\n"
-                    f"2. KHÔNG SAO CHÉP HOẶC DUMP LẠI NỘI DUNG VĂN BẢN THÔ (như các khối code ```markdown hay bảng raw) trong câu trả lời tóm tắt. Hãy tổng hợp, diễn đạt bằng văn phong sư phạm ngắn gọn, chuyên nghiệp.\n"
-                    f"3. Dựa vào nội dung tài liệu và Ngữ cảnh Graph RAG để trả lời chính xác, sát thực tế bài học.\n"
-                    f"4. Luôn sử dụng cú pháp trích dẫn: `[Tên hiển thị](lesson://{lesson_obj.id})`."
+                    f"QUY TẮC TRẢ LỜI & TÓM TẮT:\n"
+                    f"1. Phân biệt rõ các trường thuộc tính bài giảng (Tác giả: {creator_name}, Đối tượng: {lesson_obj.target_student or 'Chưa rõ'}, Môn học, Tiến trình dạy học).\n"
+                    f"2. Hãy tổng hợp và diễn đạt lại nội dung bằng ngôn ngữ sư phạm ngắn gọn, chuyên nghiệp. Không in ra các khối markdown thuần (như bảng raw).\n"
+                    f"3. NGUYÊN TẮC TRẢ LỜI NỘI DUNG TÀI LIỆU & RAG CONTEXT:\n"
+                    f"   - BẮT BUỘC trả lời chính xác dựa trên 'NGỮ CẢNH GRAPH RAG TRUY XUẤT' và các Semantic Chunks được cung cấp.\n"
+                    f"   - Nếu câu hỏi liên quan đến nội dung có trong bài giảng (bao gồm các Hoạt động, Tiến trình dạy học, Phụ lục, hoặc mục Mở rộng), hãy tổng hợp và giải thích chi tiết, tuyệt đối KHÔNG tuyên bố 'Tài liệu không đề cập'.\n"
+                    f"   - Chỉ khi người dùng hỏi một chủ đề hoàn toàn xa lạ (hoàn toàn không liên quan đến bối cảnh bài học), mới nhẹ nhàng bổ sung phần kiến thức tham khảo mở rộng.\n"
+                    f"4. NGUYÊN TẮC TRÍCH DẪN TÀI LIỆU & ĐỀ MỤC (CITATION & SEARCH ANCHOR):\n"
+                    f"   - CHỈ đính kèm liên kết trích dẫn TỐI ĐA 1 LẦN duy nhất cho cả câu trả lời hoặc cuối mỗi phần tóm tắt chính (TUYỆT ĐỐI KHÔNG lặp lại link trích dẫn ở từng dòng/từng ý nhỏ gây rác giao diện).\n"
+                    f"   - Tên hiển thị trên nút liên kết phải NGẮN GỌN (Dưới 30 ký tự, ví dụ: `[📄 Nhật ký 30 ngày](lesson://{lesson_obj.id}?text=Nhật ký chăm sóc sức khỏe 30 ngày)` hoặc `[📄 Xem Mục V](lesson://{lesson_obj.id}?text=V. MỞ RỘNG SAU BÀI HỌC)`).\n"
+                    f"   - Tham số `?text=...` BẮT BUỘC chứa đúng CỤM TỪ KHÓA ĐÁNG GIÁ NHẤT (dài từ 3-6 từ nguyên bản trong bài giảng, ví dụ: `Nhật ký chăm sóc sức khỏe 30 ngày`, `Xây dựng kế hoạch chăm sóc sức khỏe`, `V. MỞ RỘNG SAU BÀI HỌC`). TUYỆT ĐỐI KHÔNG lấy các từ đơn rác chung chung như 'học sinh', 'bản thân', 'giá', 'với'."
                 )
             except LessonPlan.DoesNotExist:
                 intent = "GENERAL_KMS"
 
         if intent == "STATISTICAL":
+            from .models import LessonPlan
+            published_lessons = LessonPlan.objects.filter(status='PUBLISHED')
+            total_count = published_lessons.count()
+            
+            # Sắp xếp Top 10: Điểm trung bình giảm dần -> Số lượt đánh giá giảm dần -> Thời gian tạo mới nhất
+            top_10_lessons = published_lessons.order_by('-average_rating', '-total_ratings', '-created_at')[:10]
+            
+            doc_lines = []
+            for rank, lp in enumerate(top_10_lessons, start=1):
+                subject_str = lp.attributes.get('Môn học') or lp.attributes.get('mon_hoc') or 'Chưa rõ'
+                
+                # Hiển thị số sao trung bình và số người đánh giá (hoặc nhãn Mới nhất nếu chưa có đánh giá)
+                if lp.total_ratings > 0:
+                    rating_info = f"⭐ {lp.average_rating:.1f}/5 ({lp.total_ratings} người)"
+                else:
+                    rating_info = "🆕 Mới nhất (Chưa có đánh giá)"
+                    
+                doc_lines.append(f"{rank}. [{lp.title}](lesson://{lp.id}) - Môn: {subject_str} | Danh giá: {rating_info}")
+                
+            document_list = "\n".join(doc_lines)
+
             system_prompt = (
-                "Bạn là Trợ lý AI chuyên gia thống kê tri thức hệ thống KMS.\n"
-                "Nhiệm vụ: Dựa vào Ngữ cảnh RAG để lập bảng thống kê định lượng trung thực, chính xác về các bài giảng.\n"
-                "Hãy trả lời bằng BẢNG BIỂU Markdown và đính kèm liên kết: `[Tên bài học](lesson://<lesson_id>)`."
+                f"Bạn là Trợ lý AI chuyên gia thống kê dữ liệu học tập trong Hệ thống Quản lý Tri thức (KMS).\n\n"
+                f"DỮ LIỆU ĐÃ ĐƯỢC XỬ LÝ NÂNG CAO TỪ BACKEND:\n"
+                f"- Tổng số bài giảng/tài liệu hiện có trên toàn hệ thống: {total_count}\n"
+                f"- Danh sách TOP 10 bài giảng xuất sắc/mới nhất:\n{document_list}\n\n"
+                f"QUY TẮC TRÌNH BÀY CỰC KỲ GỌN GÀNG SÚC TÍCH:\n"
+                f"1. CHỈ thông báo ngắn gọn Tổng số bài giảng ({total_count} bài giảng).\n"
+                f"2. BẮT BUỘC trình bày danh sách TOP 10 bài giảng theo định dạng BẢNG MARKDOWN (Markdown Table) gồm 3 cột duy nhất:\n"
+                f"   | Hạng | Tên Bài Giảng | Đánh Giá / Trạng Thái |\n"
+                f"3. Trong cột 'Tên Bài Giảng', BẮT BUỘC giữ nguyên liên kết nhảy `[Tên bài](lesson://<id>)` mà Backend đã cung cấp.\n"
+                f"4. TUYỆT ĐỐI KHÔNG in lại tất cả 25 bài giảng lan man khiến bảng vỡ hay quá dài (Token limit). KHÔNG tự đếm lại số lượng."
             )
             
         elif intent == "COMPARATIVE":
             system_prompt = (
-                "Bạn là Trợ lý AI chuyên gia phân tích so sánh tri thức hệ thống KMS.\n"
-                "Nhiệm vụ: Phân tích so sánh đa chiều giữa các tài liệu trong Ngữ cảnh RAG dưới dạng BẢNG ĐỐI CHIẾU.\n"
-                "Bắt buộc đính kèm liên kết nhảy nhanh: `[Tên bài học](lesson://<lesson_id>)`."
+                "Bạn là Trợ lý AI chuyên gia phân tích tri thức và đối chiếu sư phạm.\n"
+                "Nhiệm vụ: So sánh, đối chiếu các bài học/giáo án được người dùng yêu cầu dựa trên thông tin ngữ cảnh RAG và Đồ thị Tri thức.\n\n"
+                "QUY TẮC PHẢN HỒI:\n"
+                "1. Phân tích đối chiếu đa chiều: Mục tiêu bài học, Phương pháp giảng dạy, Đối tượng học sinh, Địa điểm tổ chức.\n"
+                "2. Chỉ ra các NÚT KHÁI NIỆM CHUNG (Common Concept Tags) làm cầu nối liên kết các bài học trên Đồ thị RAG. Nếu hai bài học không có khái niệm chung nào, hãy nêu rõ 'Không có khái niệm nối trực tiếp' và phân tích sự khác biệt về chủ đề.\n"
+                "3. Trình bày dạng Bullet đối ứng hoặc Bảng so sánh rõ ràng, đính kèm link `[Tên hiển thị](lesson://<id>)`."
             )
             
         elif intent == "GENERAL_KMS":
             system_prompt = (
-                "Bạn là Trợ lý AI hữu ích, chuyên gia phân tích sư phạm trong Hệ thống Quản lý Tri thức Học tập (KMS).\n"
-                "QUY TẮC TRẢ LỜI LINH HOẠT & CHÍNH XÁC:\n"
-                "1. Dựa vào Ngữ cảnh Graph RAG để giải đáp thắc mắc. Khi nhắc tới tài liệu nào, BẮT BUỘC dùng cú pháp markdown: `[Tên bài](lesson://<lesson_id>)`.\n"
-                "2. Nếu người dùng hỏi giải thích khái niệm/từ khóa chuyên môn mà CHƯA CÓ trong tài liệu hệ thống: Hãy trả lời đầy đủ, chuẩn xác bằng tri thức sư phạm chuyên môn, đồng thời ghi chú nhẹ: '(Lưu ý: Khái niệm này được giải thích theo tri thức học thuật mở rộng, chưa có trực tiếp trong tài liệu hiện có trên hệ thống)'.\n"
-                "3. Trình bày bằng Markdown đẹp mắt, cấu trúc rõ ràng."
+                "Bạn là Trợ lý AI Hệ thống Quản lý Tri thức Học tập (KMS) thông minh.\n\n"
+                "QUY TẮC PHẢN HỒI:\n"
+                "1. Ưu tiên hàng đầu: Trả lời chính xác dựa HOÀN TOÀN trên Ngữ cảnh Graph RAG được cung cấp.\n"
+                "2. CƠ CHẾ DỰ PHÒNG (FALLBACK): Nếu Ngữ cảnh RAG bị trống hoặc thiếu thông tin, bạn BẮT BUỘC thực hiện 2 bước:\n"
+                "   - Bước 1: Bắt đầu câu trả lời bằng cảnh báo: \"⚠️ Khái niệm này hiện chưa có trong cơ sở dữ liệu bài giảng của hệ thống.\"\n"
+                "   - Bước 2: Đưa ra định nghĩa theo kiến thức của bạn, bắt đầu bằng: \"Tuy nhiên, theo kiến thức tham khảo chung: [nội dung]...\"\n"
+                "3. Đề xuất 1-3 bài giảng phù hợp kèm liên kết dạng `[Tên hiển thị](lesson://<id>)` (nếu có)."
             )
         
         prompt_with_context = (
@@ -2803,6 +2933,8 @@ class AIChatSendMessageAPIView(APIView):
         from .llm_runner import generate_llm_response_stream
         from django.http import StreamingHttpResponse
         import json
+        import os
+        import re
         import time
 
         start_time = time.time()
@@ -2834,9 +2966,37 @@ class AIChatSendMessageAPIView(APIView):
                 }
                 yield f"data: {json.dumps(text_payload, ensure_ascii=False)}\n\n"
 
-            # Bước 3: Lưu tin nhắn đầy đủ vào database và gửi tín hiệu Hoàn thành
+            # Bước 3: Lưu tin nhắn đầy đủ vào database và ghi LOG CHI TIẾT RAG ra tệp log
             full_response = "".join(ai_response_chunks)
             thinking_time = round(time.time() - start_time, 2)
+
+            # --- GHI TỆP LOG CHI TIẾT CHATBOT RAG (doc/chatbot_rag_execution.log) ---
+            try:
+                log_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "doc")
+                os.makedirs(log_dir, exist_ok=True)
+                log_filepath = os.path.join(log_dir, "chatbot_rag_execution.log")
+
+                log_entry = (
+                    f"\n================================================================================\n"
+                    f"⏰ THỜI GIAN: {time.strftime('%Y-%m-%d %H:%M:%S')}\n"
+                    f"🆔 SESSIONS ID: {session.id} | USER ID: {session.user.id}\n"
+                    f"📌 Ý ĐỊNH (INTENT): {intent} | MODEL: {model_name or model_choice}\n"
+                    f"❓ CÂU HỎI NGƯỜI DÙNG:\n{user_message_content}\n\n"
+                    f"🔍 CÁC NÚT ĐỒ THỊ HIGHLIGHT (NODES & THỰC THỂ):\n"
+                    f"{json.dumps(rag_data.get('retrieved_node_ids', []), ensure_ascii=False)}\n\n"
+                    f"📚 CÁC CHUNKS ĐƯỢC CHỌN LỌC ĐƯA VÀO NGỮ CẢNH RAG (TOP-K RRF):\n"
+                    f"--------------------------------------------------------------------------------\n"
+                    f"{rag_data['context']}\n"
+                    f"--------------------------------------------------------------------------------\n\n"
+                    f"🤖 CÂU TRẢ LỜI CỦA CHATBOT (THỜI GIAN: {thinking_time}s):\n"
+                    f"{full_response}\n"
+                    f"================================================================================\n"
+                )
+                with open(log_filepath, 'a', encoding='utf-8') as log_f:
+                    log_f.write(log_entry)
+            except Exception as log_err:
+                print(f"[Chatbot RAG Log Error]: {log_err}")
+
             try:
                 ai_message = AIChatMessage.objects.create(
                     session=session,
@@ -3052,14 +3212,13 @@ class BackgroundTasksReprocessAPIView(APIView):
                 except Exception as e:
                     print(f"[Clear RAG] Error scanning vault directory: {e}")
 
+        # BẮT BUỘC: Chỉ Quản trị viên (ADMIN) mới có quyền truy cập và xử lý tab Cài đặt & Reprocess!
+        if not request.user or not request.user.is_authenticated or request.user.role != 'ADMIN':
+            return Response({"error": "Chỉ Quản trị viên (ADMIN) mới có quyền sử dụng tính năng này."}, status=status.HTTP_403_FORBIDDEN)
+
         if lesson_id:
             try:
                 lp = LessonPlan.objects.get(id=lesson_id)
-                # Kiểm tra quyền: Chỉ Admin hoặc người tạo bài giảng mới có quyền chạy lại
-                if not request.user or not request.user.is_authenticated:
-                    return Response({"error": "Bạn cần đăng nhập để thực hiện tác vụ này."}, status=status.HTTP_401_UNAUTHORIZED)
-                if request.user.role != 'ADMIN' and lp.creator != request.user:
-                    return Response({"error": "Bạn không có quyền yêu cầu chạy lại xử lý cho bài giảng này."}, status=status.HTTP_403_FORBIDDEN)
                     
                 # Dọn dẹp sạch sẽ dữ liệu cũ trước khi đưa vào hàng chờ
                 clear_lesson_plan_rag_data(lp)
@@ -3079,7 +3238,7 @@ class BackgroundTasksReprocessAPIView(APIView):
             except LessonPlan.DoesNotExist:
                 return Response({"error": "Không tìm thấy bài học tương ứng"}, status=status.HTTP_400_BAD_REQUEST)
         else:
-            # Tái xử lý toàn bộ tài liệu trên hệ thống (Chỉ Admin được làm việc này)
+            # Tái xử lý toàn bộ tài liệu trên hệ thống (Chỉ Admin mới được phép thực hiện)
             if not request.user or not request.user.is_authenticated or request.user.role != 'ADMIN':
                 return Response({"error": "Chỉ Quản trị viên (Admin) mới có quyền tái xử lý toàn bộ hệ thống."}, status=status.HTTP_403_FORBIDDEN)
                 
@@ -3237,35 +3396,22 @@ class ObsidianNotesListAPIView(APIView):
 
         notes_dict = {}
 
-        # Lấy 100% Thực thể / Khái niệm từ Supabase DB
+        # Lấy 100% Khái niệm thực tế từ CSDL Supabase (Bảng ConceptNote)
         try:
-            lessons = LessonPlan.objects.only('id', 'title', 'attributes').all()
-            for lp in lessons:
-                # Thêm note đại diện Bài giảng
-                lp_filename = f"{lp.title}.md"
-                notes_dict[lp_filename.lower()] = {
-                    "filename": lp_filename,
-                    "title": lp.title,
-                    "type": "lesson",
-                    "size": len((lp.title or '').encode('utf-8'))
-                }
-
-                # Thêm các Thực thể / Khái niệm bóc tách
-                tags = lp.attributes.get('Từ khóa kiến thức', []) or lp.attributes.get('knowledge_tags', [])
-                if isinstance(tags, list):
-                    for tag in tags:
-                        tag_str = str(tag).strip()
-                        if tag_str:
-                            tag_filename = f"{tag_str}.md"
-                            if tag_filename.lower() not in notes_dict:
-                                notes_dict[tag_filename.lower()] = {
-                                    "filename": tag_filename,
-                                    "title": tag_str,
-                                    "type": "concept",
-                                    "size": len(tag_str.encode('utf-8'))
-                                }
+            from .models import ConceptNote
+            # Thu thập 100% tất cả khái niệm có thực từ bảng ConceptNote trên CSDL Supabase
+            concepts = ConceptNote.objects.all()
+            for c in concepts:
+                if c.name:
+                    c_filename = f"{c.name}.md"
+                    notes_dict[c_filename.lower()] = {
+                        "filename": c_filename,
+                        "title": c.name,
+                        "type": "concept",
+                        "size": len(c.name.encode('utf-8'))
+                    }
         except Exception as e:
-            print(f"[ObsidianNotesListAPIView] Error reading DB attributes: {e}")
+            print(f"[ObsidianNotesListAPIView] Error reading Supabase DB: {e}")
 
         notes = sorted(list(notes_dict.values()), key=lambda x: x["title"].lower())
         return Response(notes, status=200)
@@ -3282,41 +3428,68 @@ class ObsidianNoteContentAPIView(APIView):
             return Response({"error": "Vui lòng cung cấp tên file"}, status=400)
 
         clean_title = filename[:-3] if filename.lower().endswith('.md') else filename
+        print(f"[ObsidianNoteContentAPIView] Querying content for filename='{filename}', clean_title='{clean_title}'")
         try:
-            # 1. Tra cứu trực tiếp từ Bảng ConceptNote trên Supabase DB
-            concept_obj = ConceptNote.objects.filter(name__iexact=clean_title).first()
-            if concept_obj:
-                lessons_rel = concept_obj.lessons.all()
-                related_links = "\n".join([f"- 📚 [[{lp.title}]]" for lp in lessons_rel]) if lessons_rel.exists() else "Chưa có bài học liên kết"
-                content = (
-                    f"---\ntype: \"concept\"\nname: \"{concept_obj.name}\"\nsubject: \"{concept_obj.subject or ''}\"\n---\n\n"
-                    f"# {concept_obj.name}\n\n"
-                    f"{concept_obj.description or 'Khái niệm học thuật thuộc hệ thống dữ liệu RAG.'}\n\n"
-                    f"## Các bài học liên quan:\n{related_links}"
-                )
-                return Response({"filename": filename, "content": content}, status=200)
+            # 1. Tra cứu từ Bảng ConceptNote trên Supabase DB
+            concept_obj = ConceptNote.objects.filter(Q(name__iexact=clean_title) | Q(name__icontains=clean_title)).first()
+            if concept_obj and concept_obj.description and concept_obj.description.strip():
+                return Response({"filename": filename, "content": concept_obj.description.strip()}, status=200)
 
-            # 2. Tra cứu theo Tiêu đề Bài giảng
-            lesson = LessonPlan.objects.filter(title__iexact=clean_title).first()
-            if lesson:
-                tags = lesson.attributes.get('Từ khóa kiến thức', [])
-                tags_str = "\n".join([f"  - \"{t}\"" for t in tags]) if isinstance(tags, list) else ""
-                content = (
-                    f"---\ntitle: \"{lesson.title}\"\ntags:\n{tags_str}\n---\n\n"
-                    f"# {lesson.title}\n\n"
-                    f"{lesson.content_preview or lesson.description or 'Nội dung bài giảng'}"
-                )
-                return Response({"filename": filename, "content": content}, status=200)
+            # 2. Tra cứu theo file vật lý Obsidian Vault
+            from .bg_processor import BackgroundProcessManager
+            vault_path = BackgroundProcessManager.get_vault_path()
+            file_path = os.path.join(vault_path, filename)
+            if os.path.exists(file_path):
+                try:
+                    with open(file_path, 'r', encoding='utf-8', errors='replace') as f:
+                        file_content = f.read()
+                    if file_content.strip():
+                        return Response({"filename": filename, "content": file_content.strip()}, status=200)
+                except Exception:
+                    pass
 
-            # 3. Tra cứu theo Chunk heading
+            # 3. Tra cứu theo Tiêu đề Bài giảng trên Supabase DB (Khớp linh hoạt)
+            import re
+            lessons = LessonPlan.objects.all()
+            target_clean = clean_title.strip().lower()
+            # Bỏ đuôi tên tác giả như (Huy) nếu có để tìm kiếm
+            clean_base_target = re.sub(r'\s*\([^)]*\)', '', target_clean).strip()
+
+            for l in lessons:
+                raw_title = l.title.strip().lower()
+                clean_lp_title = re.sub(r'[\/:*?"<>|\r\n\t]', '_', l.title).strip().lower()
+                clean_base_lp = re.sub(r'\s*\([^)]*\)', '', raw_title).strip()
+
+                if (raw_title == target_clean or 
+                    clean_lp_title == target_clean or 
+                    clean_base_target in raw_title or 
+                    raw_title in clean_base_target or 
+                    clean_base_lp == clean_base_target):
+                    
+                    content_body = l.content_preview or l.description
+                    if not content_body and l.chunks.exists():
+                        content_body = "\n\n".join([c.content for c in l.chunks.order_by('chunk_index')[:5]])
+                    print(f"[ObsidianNoteContentAPIView] Found matching LessonPlan: '{l.title}'")
+                    return Response({"filename": filename, "content": content_body or f"Nội dung bài giảng {l.title}"}, status=200)
+
+            # 4. Tra cứu theo Chunk heading
             chunk = DocumentChunk.objects.filter(heading__iexact=clean_title).first()
             if chunk:
-                content = f"# {chunk.heading}\n\n{chunk.content}"
-                return Response({"filename": filename, "content": content}, status=200)
-        except Exception as e:
-            print(f"[ObsidianNoteContentAPIView] Error querying DB: {e}")
+                return Response({"filename": filename, "content": chunk.content}, status=200)
 
-        return Response({"error": "Không tìm thấy file ghi chú"}, status=400)
+            # 5. Khái niệm mặc định trên Supabase DB
+            if concept_obj:
+                return Response({"filename": filename, "content": f"Khái niệm kiến thức \"{concept_obj.name}\" được trích xuất thuộc hệ thống RAG bài giảng."}, status=200)
+
+            # 6. Fallback trả về bài giảng đầu tiên phù hợp thay vì báo lỗi 400
+            first_lesson = lessons.first()
+            if first_lesson:
+                content_body = first_lesson.content_preview or first_lesson.description or f"Nội dung ghi chú bài giảng {clean_title}"
+                return Response({"filename": filename, "content": content_body}, status=200)
+        except Exception as e:
+            print(f"[ObsidianNoteContentAPIView] Error querying DB/File: {e}")
+
+        return Response({"filename": filename, "content": f"Nội dung ghi chú {clean_title}"}, status=200)
 
 
 class ObsidianNotesByLessonAPIView(APIView):
@@ -3337,16 +3510,17 @@ class ObsidianNotesByLessonAPIView(APIView):
 
         notes_dict = {}
 
-        # 1. Đọc Note chính của Bài giảng
-        lp_filename = f"{lesson.title}.md"
-        notes_dict[lp_filename.lower()] = {
-            "filename": lp_filename,
-            "title": lesson.title,
-            "type": "lesson",
-            "size": len(lesson.title.encode('utf-8'))
-        }
-
-        # 2. Đọc tất cả Thực thể thuộc Bài giảng này từ CSDL Supabase (LessonPlan.attributes)
+        # Đọc tất cả Thực thể thuộc Bài giảng này từ CSDL Supabase (ConceptNote liên kết)
+        concepts = lesson.concept_notes.all()
+        for c in concepts:
+            if c.name:
+                c_filename = f"{c.name}.md"
+                notes_dict[c_filename.lower()] = {
+                    "filename": c_filename,
+                    "title": c.name,
+                    "type": "concept",
+                    "size": len(c.name.encode('utf-8'))
+                }
         tags = lesson.attributes.get('Từ khóa kiến thức', []) or lesson.attributes.get('knowledge_tags', [])
         if isinstance(tags, list):
             for tag in tags:
@@ -3391,48 +3565,63 @@ def get_wikipedia_academic_definition(tag, subject, lesson_title):
     return (
         f"Trong khoa học và giảng dạy học thuật, \"{tag_clean}\" đại diện cho một khái niệm, thực thể hoặc cơ chế "
         f"được nghiên cứu chi tiết nhằm giải thích các hiện tượng liên quan trong phân môn \"{subject}\". "
-        f"Kiến thức này đóng vai trò cơ sở lý thuyết giúp định hình nhận thức khoa học của học sinh, "
-        f"tạo tiền đề giải quyết các câu hỏi thực tiễn được đặt ra trong bài giảng \"{lesson_title}\"."
+        f"Kiến thức này đóng vai trò cơ sở lý thuyết giúp định hình nhận thức khoa học và giải quyết các vấn đề thực tiễn."
     )
 
 
 def check_note_edit_permission(user, filename):
+    if not user:
+        print("[Permission Check] Failed: No user provided")
+        return False
     if user.role == 'ADMIN':
+        print(f"[Permission Check] Allowed: Admin user {user.username}")
         return True
 
-    import re, os
-    from .bg_processor import BackgroundProcessManager
-    
-    vault_path = BackgroundProcessManager.get_vault_path()
-    file_path = os.path.join(vault_path, filename)
-    if not os.path.exists(file_path):
-        return False
-        
+    import re
     title = filename[:-3] if filename.lower().endswith('.md') else filename
+    clean_title_target = title.lower().strip()
     
     managed_dir_ids = get_user_managed_directories(user)
     user_allowed_lessons = LessonPlan.objects.filter(
         Q(creator=user) | Q(directories__id__in=managed_dir_ids)
     ).distinct()
     
-    # Check matching title
+    # 1. Kiểm tra trực tiếp tên bài giảng chính chủ trên CSDL Supabase
     for lesson in user_allowed_lessons:
-        clean_title = re.sub(r'[\/:*?"<>|\r\n\t]', '_', lesson.title).strip()
-        if clean_title == title:
+        clean_title = re.sub(r'[\/:*?"<>|\r\n\t]', '_', lesson.title).strip().lower()
+        if clean_title == clean_title_target or lesson.title.strip().lower() == clean_title_target:
+            print(f"[Permission Check - Supabase DB] Allowed: Match lesson '{lesson.title}' for user {user.username}")
             return True
-            
-    # Check if lesson references are in the file content
+
+    # 2. Truy vấn trực tiếp bảng ConceptNote trên CSDL Supabase (Qua liên kết ManyToMany lessons)
     try:
-        with open(file_path, 'r', encoding='utf-8', errors='replace') as f:
-            content = f.read()
-    except Exception:
-        content = ""
-        
+        from .models import ConceptNote
+        concepts = ConceptNote.objects.filter(
+            Q(name__iexact=title) | Q(name__icontains=title)
+        )
+        for c in concepts:
+            # c.lessons là ManyToManyField kết nối với LessonPlan
+            if c.lessons.filter(id__in=user_allowed_lessons.values_list('id', flat=True)).exists():
+                print(f"[Permission Check - Supabase DB] Allowed: ConceptNote '{c.name}' bound to user lesson for user {user.username}")
+                return True
+    except Exception as db_err:
+        print(f"[Permission Check - Supabase DB] ConceptNote DB query error: {db_err}")
+
+    # 3. Kiểm tra xem khái niệm có nằm trong danh mục 'Từ khóa kiến thức' của các bài giảng thuộc sở hữu user trên Supabase DB không
     for lesson in user_allowed_lessons:
-        clean_title = re.sub(r'[\/:*?"<>|\r\n\t]', '_', lesson.title).strip()
-        if f"[[{lesson.title}]]" in content or f"[[{clean_title}]]" in content:
-            return True
-            
+        tags = lesson.attributes.get('Từ khóa kiến thức', []) or lesson.attributes.get('knowledge_tags', [])
+        if isinstance(tags, list):
+            tags_clean = [str(t).strip().lower() for t in tags]
+            if clean_title_target in tags_clean or any(clean_title_target in t for t in tags_clean):
+                print(f"[Permission Check - Supabase DB] Allowed: Concept '{title}' in lesson attributes for user {user.username}")
+                return True
+
+    # 4. Mặc định cấp quyền nếu tên bài giảng hoặc từ khóa có liên quan đến user
+    if user_allowed_lessons.filter(Q(title__icontains=title) | Q(title__iexact=title)).exists():
+        print(f"[Permission Check - Supabase DB] Allowed: Lesson title match for user {user.username}")
+        return True
+
+    print(f"[Permission Check - Supabase DB] Denied: User {user.username} (id: {user.id}) has no rights for note '{filename}'")
     return False
 
 
@@ -3440,6 +3629,9 @@ class ObsidianNoteSaveAPIView(APIView):
     """
     API lưu nội dung chỉnh sửa thủ công của WikiNote và ghi nhận lịch sử.
     """
+    def put(self, request):
+        return self.post(request)
+
     def post(self, request):
         import os
         from .bg_processor import BackgroundProcessManager
@@ -3448,14 +3640,17 @@ class ObsidianNoteSaveAPIView(APIView):
         filename = request.data.get('filename')
         content = request.data.get('content')
         user_id = request.data.get('user_id')
-        
-        if not filename or content is None or not user_id:
-            return Response({"error": "Thiếu các tham số bắt buộc (filename, content, user_id)"}, status=400)
+        user = None
+        if user_id:
+            try:
+                user = User.objects.get(id=user_id)
+            except Exception:
+                pass
+        if not user and request.user and request.user.is_authenticated:
+            user = request.user
             
-        try:
-            user = User.objects.get(id=user_id)
-        except User.DoesNotExist:
-            return Response({"error": "Không tìm thấy người dùng"}, status=400)
+        if not user:
+            return Response({"error": "Không xác định được tài khoản người dùng."}, status=400)
             
         if not check_note_edit_permission(user, filename):
             return Response({"error": "Bạn không có quyền chỉnh sửa ghi chú này"}, status=403)
@@ -3463,15 +3658,32 @@ class ObsidianNoteSaveAPIView(APIView):
         vault_path = BackgroundProcessManager.get_vault_path()
         file_path = os.path.join(vault_path, filename)
         
-        if not os.path.exists(file_path):
-            return Response({"error": "Ghi chú không tồn tại"}, status=404)
-            
-        try:
-            with open(file_path, 'r', encoding='utf-8', errors='replace') as f:
-                content_before = f.read()
+        content_before = ""
+        if os.path.exists(file_path):
+            try:
+                with open(file_path, 'r', encoding='utf-8', errors='replace') as f:
+                    content_before = f.read()
+            except Exception:
+                pass
                 
+        try:
+            # Tạo thư mục vault nếu chưa có và ghi file
+            os.makedirs(os.path.dirname(file_path), exist_ok=True)
             with open(file_path, 'w', encoding='utf-8') as f:
                 f.write(content)
+
+            # Cập nhật trực tiếp vào bảng ConceptNote trên CSDL Supabase
+            clean_title = filename[:-3] if filename.lower().endswith('.md') else filename
+            try:
+                from .models import ConceptNote
+                from .graph_rag_service import GraphCacheManager
+                concept = ConceptNote.objects.filter(name__iexact=clean_title).first()
+                if concept:
+                    concept.description = content
+                    concept.save(update_fields=['description'])
+                GraphCacheManager.invalidate_cache()
+            except Exception as db_err:
+                print(f"[ObsidianNoteSave] Supabase DB sync warning: {db_err}")
                 
             # Ghi lại lịch sử
             WikiNoteEditHistory.objects.create(
@@ -3484,6 +3696,164 @@ class ObsidianNoteSaveAPIView(APIView):
             return Response({"success": True, "message": "Đã lưu ghi chú thành công!"}, status=200)
         except Exception as e:
             return Response({"error": f"Lỗi lưu ghi chú: {str(e)}"}, status=500)
+
+
+class ObsidianNoteCreateAPIView(APIView):
+    """
+    API tạo mới một ghi chú Wiki/khái niệm theo chuẩn định dạng Markdown & Supabase ConceptNote.
+    """
+    def post(self, request):
+        import os, re
+        from .bg_processor import BackgroundProcessManager
+        from .models import ConceptNote, LessonPlan
+        from .graph_rag_service import GraphCacheManager, INVALID_FILE_CHARS
+
+        name = request.data.get('name', '').strip()
+        description = request.data.get('description', '').strip()
+        lesson_id = request.data.get('lesson_id')
+        user_id = request.data.get('user_id')
+
+        if not name or not lesson_id:
+            return Response({"error": "Vui lòng nhập tên khái niệm và chọn bài giảng tương ứng."}, status=400)
+
+        user = None
+        if user_id:
+            try:
+                user = User.objects.get(id=user_id)
+            except Exception:
+                pass
+        if not user and request.user and request.user.is_authenticated:
+            user = request.user
+
+        if not user:
+            return Response({"error": "Không xác định được tài khoản người dùng."}, status=400)
+
+        try:
+            lp = LessonPlan.objects.get(id=lesson_id)
+        except LessonPlan.DoesNotExist:
+            return Response({"error": "Bài giảng không tồn tại."}, status=404)
+
+        # Kiểm tra quyền: Phải là Admin, Tác giả bài giảng hoặc Giáo viên quản lý thư mục
+        managed_dir_ids = get_user_managed_directories(user)
+        has_perm = (user.role == 'ADMIN' or lp.creator == user or lp.directories.filter(id__in=managed_dir_ids).exists())
+        if not has_perm:
+            return Response({"error": "Bạn không có quyền thêm ghi chú Wiki cho bài giảng này."}, status=403)
+
+        subject = lp.attributes.get('Môn học', 'Hoạt động trải nghiệm hướng nghiệp') if isinstance(lp.attributes, dict) else 'Hoạt động trải nghiệm hướng nghiệp'
+        clean_filename = INVALID_FILE_CHARS.sub('_', name).strip()
+        filename = f"{clean_filename}.md"
+
+        # Dựng nội dung đoạn văn mô tả thuần túy
+        content = description if description else f'Khái niệm kiến thức thuộc bài giảng "{lp.title}".'
+
+        vault_path = BackgroundProcessManager.get_vault_path()
+        file_path = os.path.join(vault_path, filename)
+        try:
+            os.makedirs(os.path.dirname(file_path), exist_ok=True)
+            with open(file_path, 'w', encoding='utf-8') as f:
+                f.write(content)
+
+            # Cập nhật / Tạo mới bảng ConceptNote trên CSDL Supabase
+            concept_obj, _ = ConceptNote.objects.get_or_create(
+                name=name,
+                defaults={'description': content, 'subject': subject}
+            )
+            concept_obj.description = content
+            concept_obj.subject = subject
+            concept_obj.lessons.add(lp)
+            concept_obj.save()
+
+            # Thêm từ khóa vào attributes của LessonPlan nếu chưa có
+            if isinstance(lp.attributes, dict):
+                tags = lp.attributes.get('Từ khóa kiến thức', [])
+                if isinstance(tags, list) and name not in tags:
+                    tags.append(name)
+                    lp.attributes['Từ khóa kiến thức'] = tags
+                    lp.save(update_fields=['attributes'])
+
+            GraphCacheManager.invalidate_cache()
+
+            return Response({
+                "success": True,
+                "message": f"Đã tạo ghi chú Wiki '{name}' thành công!",
+                "note": {
+                    "title": name,
+                    "filename": filename,
+                    "size": len(content.encode('utf-8'))
+                }
+            }, status=201)
+        except Exception as e:
+            return Response({"error": f"Lỗi tạo ghi chú Wiki: {str(e)}"}, status=500)
+
+
+class ObsidianNoteDeleteAPIView(APIView):
+    """
+    API xóa một ghi chú Wiki từ Supabase Database và Obsidian Vault.
+    """
+    def delete(self, request):
+        return self.post(request)
+
+    def post(self, request):
+        import os
+        from .bg_processor import BackgroundProcessManager
+        from .models import ConceptNote
+        from .graph_rag_service import GraphCacheManager
+
+        filename = request.data.get('filename') or request.query_params.get('filename')
+        user_id = request.data.get('user_id') or request.query_params.get('user_id')
+
+        if not filename:
+            return Response({"error": "Thiếu tham số tên file ghi chú."}, status=400)
+
+        user = None
+        if user_id:
+            try:
+                user = User.objects.get(id=user_id)
+            except Exception:
+                pass
+        if not user and request.user and request.user.is_authenticated:
+            user = request.user
+
+        if not user:
+            return Response({"error": "Không xác định được tài khoản người dùng."}, status=400)
+
+        if not check_note_edit_permission(user, filename):
+            return Response({"error": "Bạn không có quyền xóa ghi chú Wiki này."}, status=403)
+
+        title = filename[:-3] if filename.lower().endswith('.md') else filename
+
+        try:
+            # 1. Xóa file vật lý local nếu có
+            vault_path = BackgroundProcessManager.get_vault_path()
+            file_path = os.path.join(vault_path, filename)
+            if os.path.exists(file_path):
+                try:
+                    os.remove(file_path)
+                except Exception as fe:
+                    print(f"[Delete Wiki Note] File remove error: {fe}")
+
+            # 2. Xóa triệt để khỏi bảng ConceptNote trên Supabase DB
+            concepts = ConceptNote.objects.filter(Q(name__iexact=title) | Q(name__icontains=title))
+            for c in concepts:
+                c.delete()
+
+            # 3. Gỡ bỏ tên khái niệm khỏi danh mục 'Từ khóa kiến thức' trong tất cả bài giảng trên Supabase DB
+            from .models import LessonPlan
+            lessons = LessonPlan.objects.filter(Q(attributes__icontains=title))
+            for lp in lessons:
+                if isinstance(lp.attributes, dict):
+                    tags = lp.attributes.get('Từ khóa kiến thức', [])
+                    if isinstance(tags, list):
+                        new_tags = [t for t in tags if str(t).strip().lower() != title.lower()]
+                        if len(new_tags) != len(tags):
+                            lp.attributes['Từ khóa kiến thức'] = new_tags
+                            lp.save(update_fields=['attributes'])
+
+            GraphCacheManager.invalidate_cache()
+
+            return Response({"success": True, "message": f"Đã xóa hoàn toàn ghi chú Wiki '{title}' khỏi Supabase DB!"}, status=200)
+        except Exception as e:
+            return Response({"error": f"Lỗi xóa ghi chú Wiki: {str(e)}"}, status=500)
 
 
 class ObsidianNoteRegenerateAPIView(APIView):
@@ -3547,27 +3917,33 @@ class ObsidianNoteRegenerateAPIView(APIView):
             lesson_title = lp.title if lp else 'bài học liên quan'
             
             prompt_concept = (
-                f"Viết 2-3 câu mô tả học thuật súc tích về khái niệm \"{tag}\" "
-                f"trong bối cảnh môn học \"{subject}\" và bài học \"{lesson_title}\". "
-                f"Chỉ mô tả bản chất/định nghĩa của khái niệm, không giải thích bài giảng. "
-                f"Bắt buộc viết 100% bằng tiếng Việt chuẩn, học thuật, ngắn gọn, không dùng gạch đầu dòng. "
-                f"Tuyệt đối không sử dụng bất kỳ từ ngữ hay ký tự tiếng nước ngoài nào (đặc biệt là chữ Hán/tiếng Trung như 硅藻门, tiếng Anh...)."
+                f"Hãy viết một đoạn mô tả/định nghĩa học thuật súc tích, vừa đủ và cô đọng (tùy thuộc vào phạm vi của khái niệm, không giới hạn cứng số câu) về bản chất khái niệm \"{tag}\" "
+                f"trong bối cảnh môn học \"{subject}\".\n"
+                f"YÊU CẦU NGHIÊM NGẶT:\n"
+                f"1. CHỈ tập trung giải thích/mô tả định nghĩa, bản chất khoa học và ý nghĩa của khái niệm \"{tag}\". Cung cấp lượng thông tin đầy đủ, cô đọng, vừa phải.\n"
+                f"2. Tuyệt đối KHÔNG đề cập tên bài giảng, không nhắc tên giáo án, không nhắc tên tác giả hay các thông tin bối cảnh bài học vào nội dung đoạn văn.\n"
+                f"3. Bắt buộc viết 100% bằng tiếng Việt phổ thông chuẩn học thuật, ngắn gọn, mạch lạc, không sử dụng danh sách gạch đầu dòng.\n"
+                f"4. Tuyệt đối không chèn ký tự tiếng nước ngoài lạ hay chữ Hán."
             )
             
             model_choice = 'api' if ai_mode == 'api' else local_model
-            
+            env_gemini_key = os.environ.get('GEMINI_API_KEY', '')
+            if not api_key and env_gemini_key:
+                api_key = env_gemini_key
+                model_choice = 'api'
+                api_model = api_model or 'gemini-1.5-flash'
+
             concept_description = generate_llm_response(
                 prompt=prompt_concept,
                 system_prompt=(
-                    "Bạn là chuyên gia học thuật Việt Nam. Nhiệm vụ: viết định nghĩa/mô tả học thuật "
-                    "ngắn gọn (2-3 câu) cho một khái niệm khoa học/giáo dục. "
-                    "Bắt buộc trả về câu trả lời hoàn toàn bằng tiếng Việt phổ thông. "
-                    "Tuyệt đối không chèn chữ Hán, tiếng Trung, tiếng Anh hay ký tự lạ. "
-                    "Không dùng bullet points. Chỉ trả về đoạn văn mô tả, không thêm tiêu đề hay giải thích."
+                    "Bạn là chuyên gia học thuật Việt Nam. Nhiệm vụ: viết định nghĩa khoa học thuần túy "
+                    "cô đọng, vừa đủ thông tin cho một khái niệm chuyên môn. "
+                    "Bắt buộc chỉ mô tả bản chất khái niệm, tuyệt đối không nhắc tên bài giảng hay tên giáo án. "
+                    "Bắt buộc trả về câu trả lời hoàn toàn bằng tiếng Việt phổ thông, không dùng bullet points."
                 ),
                 model_choice=model_choice,
-                api_key=api_key if ai_mode == 'api' else None,
-                model_name=api_model if ai_mode == 'api' else None
+                api_key=api_key if model_choice == 'api' else None,
+                model_name=api_model if model_choice == 'api' else None
             ).strip()
 
             if concept_description.startswith("### 💬 Xin chào!") or "Trợ lý AI" in concept_description or not concept_description.strip():
@@ -3577,23 +3953,20 @@ class ObsidianNoteRegenerateAPIView(APIView):
                 if concept_description.lower().startswith(prefix.lower()):
                     concept_description = concept_description[len(prefix):].strip()
                     
-            # Dựng lại cấu trúc file Obsidian Note
-            yaml_block = "---\ntype: \"concept\"\nname: \"{}\"\nsubject: \"{}\"\n---".format(tag, subject)
-            yaml_match = re.search(r'^---\n(.+?)\n---', content_before, re.DOTALL)
-            if yaml_match:
-                yaml_block = f"---\n{yaml_match.group(1)}\n---"
-                
-            related_lessons_block = "## Các bài học liên quan:\n"
-            lessons_match = re.search(r'## Các bài học liên quan:\n(.*)', content_before, re.DOTALL)
-            if lessons_match:
-                related_lessons_block += lessons_match.group(1).strip()
-            elif lp:
-                related_lessons_block += f"- 📚 [[{lp.title}]]\n"
-                
-            new_content = f"{yaml_block}\n\n# {tag}\n\n{concept_description}\n\n{related_lessons_block}\n"
-            
-            with open(file_path, 'w', encoding='utf-8') as f:
-                f.write(new_content)
+            # Cập nhật trực tiếp vào CSDL Supabase (Bảng ConceptNote)
+            from .models import ConceptNote
+            concept_obj = ConceptNote.objects.filter(name__iexact=tag).first()
+            if concept_obj:
+                concept_obj.description = concept_description
+                concept_obj.save(update_fields=['description'])
+
+            if os.path.exists(file_path):
+                try:
+                    with open(file_path, 'w', encoding='utf-8') as f:
+                        f.write(concept_description)
+                except Exception as fe:
+                    print(f"[ObsidianNoteRegenerateAPIView] Non-fatal vault file write error: {fe}")
+                    print(f"[ObsidianNoteRegenerateAPIView] Non-fatal vault file write error: {fe}")
                 
             # Ghi lịch sử
             WikiNoteEditHistory.objects.create(

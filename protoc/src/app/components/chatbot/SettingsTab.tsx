@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { Activity, Server, Cpu, Check, Compass, Settings } from 'lucide-react';
 
 interface SettingsTabProps {
@@ -155,6 +155,163 @@ const ReprocessCombobox: React.FC<ReprocessComboboxProps> = ({ options, onRun })
   );
 };
 
+const PRESET_MODELS = [
+  // Gemini Models
+  { provider: 'Gemini', name: 'gemini-1.5-flash', tag: 'Fast / Standard' },
+  { provider: 'Gemini', name: 'gemini-1.5-pro', tag: 'High Precision' },
+  { provider: 'Gemini', name: 'gemini-2.0-flash-exp', tag: 'Experimental' },
+  { provider: 'Gemini', name: 'gemini-2.5-flash', tag: 'Custom Flash' },
+  { provider: 'Gemini', name: 'gemini-2.5-pro', tag: 'Custom Pro' },
+  
+  // OpenAI ChatGPT Models
+  { provider: 'ChatGPT', name: 'gpt-4o-mini', tag: 'Fast / Cheap' },
+  { provider: 'ChatGPT', name: 'gpt-4o', tag: 'Omni High Quality' },
+  { provider: 'ChatGPT', name: 'gpt-4-turbo', tag: 'Turbo Pro' },
+  { provider: 'ChatGPT', name: 'o1-mini', tag: 'Reasoning Fast' },
+  { provider: 'ChatGPT', name: 'o3-mini', tag: 'Reasoning New' },
+  
+  // Anthropic Claude Models
+  { provider: 'Claude', name: 'claude-3-5-sonnet-20241022', tag: 'Thinking / Coding' },
+  { provider: 'Claude', name: 'claude-3-5-haiku-20241022', tag: 'Fast Light' },
+  { provider: 'Claude', name: 'claude-3-opus-20240229', tag: 'Deep Analysis' },
+  
+  // OpenSource / DeepSeek / Meta Llama
+  { provider: 'DeepSeek', name: 'deepseek-reasoner', tag: 'R1 Reasoning' },
+  { provider: 'DeepSeek', name: 'deepseek-chat', tag: 'V3 Chat' },
+  { provider: 'Meta Llama', name: 'meta-llama/llama-3.3-70b-instruct', tag: 'Open Source 70B' },
+  { provider: 'GPT OSS', name: 'gpt-oss-120b', tag: 'Open Source 120B' }
+];
+
+const ApiModelCombobox = ({ value, onChange }: { value: string, onChange: (val: string) => void }) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const [query, setQuery] = useState(value || '');
+
+  useEffect(() => {
+    setQuery(value || '');
+  }, [value]);
+
+  const filtered = PRESET_MODELS.filter(item =>
+    item.name.toLowerCase().includes(query.toLowerCase()) ||
+    item.provider.toLowerCase().includes(query.toLowerCase()) ||
+    item.tag.toLowerCase().includes(query.toLowerCase())
+  );
+
+  return (
+    <div style={{ position: 'relative', width: '100%' }}>
+      <div style={{ display: 'flex', alignItems: 'center', position: 'relative' }}>
+        <input
+          type="text"
+          value={query}
+          onFocus={() => setIsOpen(true)}
+          onBlur={() => setTimeout(() => setIsOpen(false), 200)}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            onChange(e.target.value);
+            setIsOpen(true);
+          }}
+          placeholder="Click để chọn hoặc gõ tên mô hình (Ví dụ: gemini-1.5-flash, gpt-4o-mini...)"
+          style={{
+            width: '100%',
+            padding: '6px 28px 6px 10px',
+            background: '#f8fafc',
+            border: '1px solid #cbd5e1',
+            borderRadius: '6px',
+            fontSize: '9.5px',
+            fontWeight: 600,
+            color: '#1e293b',
+            outline: 'none',
+            boxSizing: 'border-box',
+            transition: 'border-color 0.15s, box-shadow 0.15s'
+          }}
+        />
+        <div style={{
+          position: 'absolute',
+          right: '8px',
+          pointerEvents: 'none',
+          fontSize: '9px',
+          color: '#64748b',
+          display: 'flex',
+          alignItems: 'center'
+        }}>
+          ▼
+        </div>
+      </div>
+
+      {isOpen && (
+        <div style={{
+          position: 'absolute',
+          left: 0,
+          right: 0,
+          top: '100%',
+          marginTop: '3px',
+          maxHeight: '210px',
+          overflowY: 'auto',
+          background: '#ffffff',
+          border: '1px solid #cbd5e1',
+          borderRadius: '8px',
+          boxShadow: '0 8px 24px rgba(0,0,0,0.12)',
+          zIndex: 9999,
+          display: 'flex',
+          flexDirection: 'column'
+        }}>
+          {filtered.length === 0 ? (
+            <div style={{ padding: '8px 10px', fontSize: '9px', color: '#64748b', background: '#f8fafc' }}>
+              💡 Tùy chỉnh: Giữ nguyên tên <strong>"{query}"</strong> để sử dụng mô hình này.
+            </div>
+          ) : (
+            filtered.map((item, idx) => (
+              <div
+                key={idx}
+                onMouseDown={() => {
+                  setQuery(item.name);
+                  onChange(item.name);
+                  setIsOpen(false);
+                }}
+                style={{
+                  padding: '6px 10px',
+                  fontSize: '9px',
+                  color: query === item.name ? '#2563eb' : '#334155',
+                  fontWeight: query === item.name ? 800 : 500,
+                  background: query === item.name ? '#eff6ff' : '#ffffff',
+                  cursor: 'pointer',
+                  borderBottom: '1px solid #f1f5f9',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  transition: 'background 0.1s'
+                }}
+                onMouseEnter={e => {
+                  if (query !== item.name) (e.currentTarget as HTMLElement).style.background = '#f8fafc';
+                }}
+                onMouseLeave={e => {
+                  if (query !== item.name) (e.currentTarget as HTMLElement).style.background = '#ffffff';
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', overflow: 'hidden' }}>
+                  <span style={{
+                    fontSize: '7.5px',
+                    padding: '1px 5px',
+                    borderRadius: '4px',
+                    fontWeight: 700,
+                    background: item.provider === 'Gemini' ? '#dbeafe' : item.provider === 'ChatGPT' ? '#dcfce7' : item.provider === 'Claude' ? '#f3e8ff' : '#ffe4e6',
+                    color: item.provider === 'Gemini' ? '#1d4ed8' : item.provider === 'ChatGPT' ? '#15803d' : item.provider === 'Claude' ? '#7e22ce' : '#be123c'
+                  }}>
+                    {item.provider}
+                  </span>
+                  <code style={{ fontSize: '9px', fontFamily: 'monospace', fontWeight: 600 }}>{item.name}</code>
+                </div>
+                <span style={{ fontSize: '7.5px', color: '#94a3b8', fontStyle: 'italic' }}>
+                  {item.tag}
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export default function SettingsTab({
   currentUser,
   bgTasksStatus,
@@ -213,18 +370,19 @@ export default function SettingsTab({
   return (
     <div style={{ flexGrow: 1, overflowY: 'auto', overscrollBehavior: 'contain', padding: '14px', fontSize: '12px', color: '#475569', display: 'flex', flexDirection: 'column', gap: '14px' }}>
       
-      {/* SECTION 1: AI PROCESSING HUB */}
-      <div style={{
-        background: 'linear-gradient(180deg, #ffffff 0%, #f8fafc 100%)',
-        border: '1px solid #e2e8f0',
-        borderRadius: '12px',
-        padding: '12px',
-        boxShadow: '0 4px 12px rgba(0,0,0,0.02)',
-      }}>
-        <h3 style={{ fontSize: '11px', fontWeight: 800, color: '#1e293b', textTransform: 'uppercase', letterSpacing: '0.5px', display: 'flex', alignItems: 'center', gap: '6px', margin: '0 0 10px 0', borderBottom: '1px solid #f1f5f9', paddingBottom: '6px' }}>
-          <Activity className="w-4 h-4 text-blue-500 animate-pulse" />
-          AI Processing Hub & Dashboard
-        </h3>
+      {/* SECTION 1: AI PROCESSING HUB (CHỈ DÀNH CHO ADMIN) */}
+      {currentUser?.role === 'ADMIN' && (
+        <div style={{
+          background: 'linear-gradient(180deg, #ffffff 0%, #f8fafc 100%)',
+          border: '1px solid #e2e8f0',
+          borderRadius: '12px',
+          padding: '12px',
+          boxShadow: '0 4px 12px rgba(0,0,0,0.02)',
+        }}>
+          <h3 style={{ fontSize: '11px', fontWeight: 800, color: '#1e293b', textTransform: 'uppercase', letterSpacing: '0.5px', display: 'flex', alignItems: 'center', gap: '6px', margin: '0 0 10px 0', borderBottom: '1px solid #f1f5f9', paddingBottom: '6px' }}>
+            <Activity className="w-4 h-4 text-blue-500 animate-pulse" />
+            AI Processing Hub & Dashboard
+          </h3>
 
         {bgTasksStatus ? (
           <div>
@@ -620,6 +778,7 @@ export default function SettingsTab({
           </div>
         )}
       </div>
+      )}
 
       {/* SECTION 1.5: SYSTEM CONFIGURATION */}
       <div style={{
@@ -667,107 +826,30 @@ export default function SettingsTab({
           Cấu hình mô hình AI mặc định
         </h3>
 
-        <div style={{ marginBottom: '10px' }}>
-          <label style={{ display: 'block', fontSize: '9px', fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', marginBottom: '4px' }}>Lựa chọn AI Engine</label>
-          <div style={{
-            display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px',
-            background: '#f1f5f9', padding: '2px', borderRadius: '8px',
-          }}>
-            <button
-              type="button"
-              onClick={() => setAiMode('local')}
+        <div style={{ marginBottom: '10px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+          <div>
+            <label style={{ display: 'block', fontSize: '8px', fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', marginBottom: '2px' }}>Tên mô hình API</label>
+            <ApiModelCombobox
+              value={apiModel}
+              onChange={(val) => setApiModel(val)}
+            />
+          </div>
+          <div>
+            <label style={{ display: 'block', fontSize: '8px', fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', marginBottom: '2px' }}>Mã API Key</label>
+            <input
+              type="password"
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              placeholder="sk-proj-xxx hoặc AIzaSy..."
               style={{
-                padding: '5px', borderRadius: '6px', border: 'none',
-                fontSize: '10px', fontWeight: 700, cursor: 'pointer',
-                background: aiMode === 'local' ? '#3b82f6' : 'transparent',
-                color: aiMode === 'local' ? '#fff' : '#64748b',
-                transition: 'all 0.15s',
+                width: '100%', padding: '5px 8px',
+                background: '#f8fafc', border: '1px solid #e2e8f0',
+                borderRadius: '6px', fontSize: '10px', color: '#1e293b',
+                outline: 'none', fontFamily: 'monospace', boxSizing: 'border-box',
               }}
-            >
-              Qwen Local (Offline)
-            </button>
-            <button
-              type="button"
-              onClick={() => setAiMode('api')}
-              style={{
-                padding: '5px', borderRadius: '6px', border: 'none',
-                fontSize: '10px', fontWeight: 700, cursor: 'pointer',
-                background: aiMode === 'api' ? '#3b82f6' : 'transparent',
-                color: aiMode === 'api' ? '#fff' : '#64748b',
-                transition: 'all 0.15s',
-              }}
-            >
-              External API Key
-            </button>
+            />
           </div>
         </div>
-
-        {aiMode === 'local' && (
-          <div style={{ marginBottom: '10px' }}>
-            <label style={{ display: 'block', fontSize: '9px', fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', marginBottom: '4px' }}>Mô hình Qwen cục bộ</label>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              {[
-                { key: '3b' as const, name: 'Qwen 2.5 3B (Mặc định)', desc: 'Chạy cực mượt trên CPU' },
-                { key: '7b' as const, name: 'Qwen 2.5 7B (Nâng cao)', desc: 'Cần RAM lớn hoặc GPU' },
-              ].map(m => (
-                <button
-                  key={m.key}
-                  type="button"
-                  onClick={() => setLocalModel(m.key)}
-                  style={{
-                    display: 'flex', alignItems: 'center', justifyBetween: 'space-between',
-                    padding: '6px 8px', borderRadius: '8px',
-                    border: `1px solid ${localModel === m.key ? '#3b82f6' : '#e2e8f0'}`,
-                    background: localModel === m.key ? '#eff6ff' : '#fff',
-                    cursor: 'pointer', textAlign: 'left',
-                    transition: 'all 0.15s',
-                  }}
-                >
-                  <div style={{ flexGrow: 1 }}>
-                    <p style={{ fontWeight: 700, fontSize: '10px', color: localModel === m.key ? '#1d4ed8' : '#475569', margin: 0 }}>{m.name}</p>
-                    <p style={{ fontSize: '8px', color: '#94a3b8', margin: '1px 0 0 0' }}>{m.desc}</p>
-                  </div>
-                  {localModel === m.key && <Check className="w-3.5 h-3.5 text-blue-500" />}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {aiMode === 'api' && (
-          <div style={{ marginBottom: '10px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            <div>
-              <label style={{ display: 'block', fontSize: '8px', fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', marginBottom: '2px' }}>Tên mô hình</label>
-              <input
-                type="text"
-                value={apiModel}
-                onChange={(e) => setApiModel(e.target.value)}
-                placeholder="gemini-1.5-flash hoặc gpt-4o-mini..."
-                style={{
-                  width: '100%', padding: '5px 8px',
-                  background: '#f8fafc', border: '1px solid #e2e8f0',
-                  borderRadius: '6px', fontSize: '10px', color: '#1e293b',
-                  outline: 'none', boxSizing: 'border-box',
-                }}
-              />
-            </div>
-            <div>
-              <label style={{ display: 'block', fontSize: '8px', fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', marginBottom: '2px' }}>Mã API Key</label>
-              <input
-                type="password"
-                value={apiKey}
-                onChange={(e) => setApiKey(e.target.value)}
-                placeholder="sk-proj-xxx hoặc AIzaSy..."
-                style={{
-                  width: '100%', padding: '5px 8px',
-                  background: '#f8fafc', border: '1px solid #e2e8f0',
-                  borderRadius: '6px', fontSize: '10px', color: '#1e293b',
-                  outline: 'none', fontFamily: 'monospace', boxSizing: 'border-box',
-                }}
-              />
-            </div>
-          </div>
-        )}
 
         <div style={{ borderTop: '1px solid #f1f5f9', paddingTop: '8px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '10px', marginBottom: '3px' }}>
@@ -788,7 +870,7 @@ export default function SettingsTab({
         </div>
       </div>
 
-      {/* SECTION 3: ADMIN CHUNKING CONFIGURATION */}
+      {/* SECTION 3: CHUNKING & AI RAG CONFIGURATION (CHỈ ADMIN MỚI ĐƯỢC THIẾT LẬP) */}
       {currentUser?.role === 'ADMIN' && (
         <div style={{
           background: '#ffffff',
@@ -799,7 +881,7 @@ export default function SettingsTab({
         }}>
           <h3 style={{ fontSize: '11px', fontWeight: 800, color: '#1e293b', textTransform: 'uppercase', letterSpacing: '0.5px', display: 'flex', alignItems: 'center', gap: '6px', margin: '0 0 10px 0', borderBottom: '1px solid #f1f5f9', paddingBottom: '6px' }}>
             <Settings className="w-4 h-4 text-purple-500" />
-            Cấu hình cắt nhỏ (Chunking) - Admin
+            Cấu hình cắt nhỏ (Chunking) & Bật/Tắt AI RAG - Admin
           </h3>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>

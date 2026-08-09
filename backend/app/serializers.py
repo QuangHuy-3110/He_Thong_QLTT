@@ -208,7 +208,54 @@ class ApprovalRequestSerializer(serializers.ModelSerializer):
     lesson_plan_attributes = serializers.ReadOnlyField(source='lesson_plan.attributes')
     lesson_plan_file_url = serializers.SerializerMethodField()
     requester_name = serializers.ReadOnlyField(source='requester.full_name')
+    requester_role = serializers.ReadOnlyField(source='requester.role')
+    requester_role_display = serializers.SerializerMethodField()
+    approver_name = serializers.ReadOnlyField(source='approver.full_name')
+    approver_role = serializers.ReadOnlyField(source='approver.role')
+    approver_role_display = serializers.SerializerMethodField()
     target_directory_name = serializers.ReadOnlyField(source='target_directory.name')
+    effective_request_type = serializers.SerializerMethodField()
+    request_type = serializers.SerializerMethodField()
+    approval_mode = serializers.SerializerMethodField()
+    auto_approval_reason = serializers.SerializerMethodField()
+    updated_at = serializers.SerializerMethodField()
+
+    def get_request_type(self, obj):
+        return getattr(obj, 'request_type', 'NEW') or 'NEW'
+
+    def get_approval_mode(self, obj):
+        return getattr(obj, 'approval_mode', 'MANUAL') or 'MANUAL'
+
+    def get_auto_approval_reason(self, obj):
+        return getattr(obj, 'auto_approval_reason', None)
+
+    def get_updated_at(self, obj):
+        val = getattr(obj, 'updated_at', None)
+        return val.isoformat() if val else obj.created_at.isoformat()
+
+    def get_requester_role_display(self, obj):
+        if not obj.requester:
+            return 'N/A'
+        role = obj.requester.role
+        if role == 'ADMIN': return 'Quản trị viên (ADMIN)'
+        if role == 'TEACHER': return 'Giáo viên (TEACHER)'
+        return 'Người dùng (USER)'
+
+    def get_approver_role_display(self, obj):
+        if not obj.approver:
+            return 'N/A'
+        role = obj.approver.role
+        if role == 'ADMIN': return 'Quản trị viên (ADMIN)'
+        if role == 'TEACHER': return 'Giáo viên (TEACHER)'
+        return 'Người dùng (USER)'
+
+    def get_effective_request_type(self, obj):
+        req_type = getattr(obj, 'request_type', None)
+        if req_type:
+            return req_type
+        if obj.lesson_plan and obj.lesson_plan.edit_histories.exists():
+            return 'EDIT'
+        return 'NEW'
 
     def get_lesson_plan_file_url(self, obj):
         if obj.lesson_plan and obj.lesson_plan.file_path:
@@ -227,8 +274,11 @@ class ApprovalRequestSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'lesson_plan', 'lesson_plan_title', 'lesson_plan_description',
             'lesson_plan_target_student', 'lesson_plan_attributes',
-            'lesson_plan_file_url', 'requester', 'requester_name',
-            'target_directory', 'target_directory_name', 'status', 'feedback', 'created_at'
+            'lesson_plan_file_url', 'requester', 'requester_name', 'requester_role', 'requester_role_display',
+            'approver', 'approver_name', 'approver_role', 'approver_role_display',
+            'target_directory', 'target_directory_name', 'request_type',
+            'effective_request_type', 'approval_mode', 'auto_approval_reason',
+            'status', 'feedback', 'created_at', 'updated_at'
         ]
 
 class LessonPlanRatingSerializer(serializers.ModelSerializer):

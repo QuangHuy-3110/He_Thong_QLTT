@@ -88,13 +88,25 @@ class LessonPlanRating(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
 class ApprovalRequest(models.Model):
-    lesson_plan = models.ForeignKey(LessonPlan, on_delete=models.CASCADE)
+    REQUEST_TYPE_CHOICES = [
+        ('NEW', 'Đăng lần đầu'),
+        ('EDIT', 'Chỉnh sửa cần duyệt lại'),
+    ]
+    APPROVAL_MODE_CHOICES = [
+        ('MANUAL', 'Xét duyệt thủ công'),
+        ('AUTO', 'Tự động duyệt'),
+    ]
+    lesson_plan = models.ForeignKey(LessonPlan, on_delete=models.CASCADE, related_name='approval_requests')
     requester = models.ForeignKey(User, on_delete=models.CASCADE, related_name='sent_requests')
     target_directory = models.ForeignKey(Directory, on_delete=models.CASCADE)
     approver = models.ForeignKey(User, on_delete=models.CASCADE, related_name='approved_requests', null=True, blank=True)
+    request_type = models.CharField(max_length=20, choices=REQUEST_TYPE_CHOICES, default='NEW')
+    approval_mode = models.CharField(max_length=20, choices=APPROVAL_MODE_CHOICES, default='MANUAL')
+    auto_approval_reason = models.CharField(max_length=255, blank=True, null=True)
     status = models.CharField(max_length=50, default='PENDING')
     feedback = models.TextField(blank=True, null=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
 class DocumentChunk(models.Model):
     lesson_plan = models.ForeignKey(LessonPlan, on_delete=models.CASCADE, related_name='chunks')

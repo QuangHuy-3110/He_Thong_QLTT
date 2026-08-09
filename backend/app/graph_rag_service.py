@@ -41,6 +41,10 @@ class GraphCacheManager:
     def invalidate_all(cls):
         cache.clear()
 
+    @classmethod
+    def invalidate_cache(cls, user_id=None):
+        cache.clear()
+
 def build_virtual_knowledge_graph(user_id=None, focus_lesson_id=None, hop_depth=2):
     """
     Xây dựng toàn bộ Đồ thị Tri thức dưới dạng danh sách Nodes và Edges.
@@ -162,30 +166,17 @@ def build_virtual_knowledge_graph(user_id=None, focus_lesson_id=None, hop_depth=
                 if details is None:
                     details = "Khái niệm kiến thức / Chủ đề"
                     try:
-                        from .bg_processor import BackgroundProcessManager
-                        import os
-                        vault_dir = BackgroundProcessManager.get_vault_path()
-                        concept_filename = f"{INVALID_FILE_CHARS.sub('_', tag.strip()).strip()}.md"
-                        concept_path = os.path.join(vault_dir, concept_filename)
-                        if os.path.exists(concept_path):
-                            with open(concept_path, 'r', encoding='utf-8', errors='replace') as f:
-                                note_content = f.read()
-                            # Loại bỏ YAML front matter
-                            content_no_yaml = YAML_PATTERN.sub('', note_content).strip()
-                            # Lấy phần mô tả (bỏ phần tiêu đề # và phần các bài học liên quan)
-                            desc_lines = []
-                            for line in content_no_yaml.splitlines():
-                                line_stripped = line.strip()
-                                if line_stripped.startswith('#'):
-                                    continue
-                                if 'các bài học liên quan' in line_stripped.lower() or line_stripped.startswith('-') or line_stripped.startswith('*'):
-                                    break
-                                if line_stripped:
-                                    desc_lines.append(line_stripped)
-                            if desc_lines:
-                                details = ' '.join(desc_lines)
-                    except Exception as e:
-                        print(f"Error reading concept details for graph: {e}")
+                        from .models import ConceptNote
+                        concept_db = ConceptNote.objects.filter(name__iexact=tag.strip()).first()
+                        if concept_db and concept_db.description and concept_db.description.strip():
+                            # Lấy nội dung định nghĩa không dính YAML hay tiêu đề
+                            lines = [l.strip() for l in concept_db.description.splitlines() if l.strip() and not l.strip().startswith('---') and not l.strip().startswith('#') and not l.strip().startswith('type:') and not l.strip().startswith('name:') and not l.strip().startswith('subject:') and not l.strip().startswith('-') and not l.strip().startswith('*')]
+                            if lines:
+                                details = ' '.join(lines)
+                            else:
+                                details = concept_db.description.strip()
+                    except Exception as db_err:
+                        print(f"[Graph Concept DB] Error reading ConceptNote: {db_err}")
                     cache.set(concept_cache_key, details, timeout=86400)
 
                 nodes.append({
@@ -224,7 +215,7 @@ def retrieve_graph_rag_context(query, user_id=None, focus_lesson_id=None, depth=
     focused_lesson = None
     sister_lessons = []
     
-    # --- CHẾ ĐỘ 1: TẬP TRUNG TÀI LIỆU CHỈ ĐỊNH (FOCUS MODE) ---
+    # --- CHẾ ĐỘ 1: TẬP TRUNG TÀI LIỆU CHỈ ĐỊNH (FOCUS MODE) VỚI ĐỘ SÂU ĐỒ THỊ 1-3 (ƯU TIÊN GIẢM DẦN) ---
     if focus_lesson_id:
         try:
             focused_lesson = LessonPlan.objects.get(id=focus_lesson_id)
@@ -233,20 +224,151 @@ def retrieve_graph_rag_context(query, user_id=None, focus_lesson_id=None, depth=
             # Lấy các thư mục chứa bài giảng
             for d in focused_lesson.directories.all():
                 retrieved_node_ids.add(f"dir_{d.id}")
-                
-                # Tìm kiếm bài giảng cùng thư mục (Sister Lessons)
+
+            # Đặt độ sâu quét (Depth: 1 -> 3)
+            max_depth = max(1, min(int(depth or 2), 3))
+            
+            # Quét các bài giảng liên kết qua Đồ thị RAG theo từng Cấp độ Ưu tiên
+            # Level 1: Cùng thư mục trực tiếp (Direct Category)
+            level1_lessons = []
+            for d in focused_lesson.directories.all():
                 sisters = d.lesson_plans.exclude(id=focused_lesson.id).filter(status='PUBLISHED')[:3]
-                for sister in sisters:
-                    sister_lessons.append(sister)
-                    retrieved_node_ids.add(f"lesson_{sister.id}")
+                for s in sisters:
+                    if s not in level1_lessons:
+                        level1_lessons.append(s)
+                        retrieved_node_ids.add(f"lesson_{s.id}")
+
+            # Level 2: Cùng Khái niệm/Thuật ngữ tri thức (Shared Concept Notes)
+            level2_lessons = []
+            if max_depth >= 2:
+                concepts = focused_lesson.concept_notes.all()
+                for c in concepts:
+                    retrieved_node_ids.add(f"tag_{c.name.strip().lower()}")
+                    for related_lp in c.lessons.exclude(id=focused_lesson.id).filter(status='PUBLISHED')[:4]:
+                        if related_lp not in level1_lessons and related_lp not in level2_lessons:
+                            level2_lessons.append(related_lp)
+                            retrieved_node_ids.add(f"lesson_{related_lp.id}")
+
+            # Level 3: Mở rộng 2-hop (Bài giảng cùng môn học / cùng tác giả / liên kết mở rộng)
+            level3_lessons = []
+            if max_depth >= 3:
+                subject_val = focused_lesson.attributes.get('Môn học', '')
+                if subject_val:
+                    broad_matches = LessonPlan.objects.filter(
+                        attributes__icontains=subject_val, 
+                        status='PUBLISHED'
+                    ).exclude(id=focused_lesson.id)[:3]
+                    for bm in broad_matches:
+                        if bm not in level1_lessons and bm not in level2_lessons and bm not in level3_lessons:
+                            level3_lessons.append(bm)
+                            retrieved_node_ids.add(f"lesson_{bm.id}")
+
+            # QUY TRÌNH RE-RANKING 2 GIAI ĐOẠN (2-STAGE RE-RANKING FUNNEL)
+            # Giai đoạn 1: Mở rộng phễu ứng viên ban đầu lấy Top 20 Chunks
+            # Giai đoạn 2: Chấm điểm Cross-Encoder (N-gram Fuzzy Search + Cross Semantic Matching) -> Cắt đúng Top 5 tốt nhất!
+            focus_chunks_qs = DocumentChunk.objects.filter(lesson_plan=focused_lesson)
+            
+            if focus_chunks_qs.exists() and len(query.strip()) > 3:
+                chunk_scores = {}
+                k_rrf = 60
+                
+                # --- GIAI ĐOẠN 1: MỞ RỘNG PHỄU THU THẬP TOP 20 ỨNG VIÊN ---
+                # A. Vector Cosine Search (Top 20 ứng viên ban đầu)
+                try:
+                    from pgvector.django import CosineDistance
+                    query_vec = get_embedding(query, api_key=api_key, provider="api" if api_key else "local")
+                    top_vector_chunks = focus_chunks_qs.annotate(
+                        distance=CosineDistance('embedding', query_vec)
+                    ).order_by('distance')[:20]
                     
-            # Phân tích nội dung chi tiết bài giảng focus
-            preview = focused_lesson.content_preview or ""
-            retrieved_chunks.append({
-                "title": focused_lesson.title,
-                "content": preview[:4000],  # Lấy tối đa 4000 ký tự đầu để tránh tràn ngữ cảnh
-                "type": "focus"
-            })
+                    for rank, chk in enumerate(top_vector_chunks, start=1):
+                        c_id = chk.id
+                        if c_id not in chunk_scores:
+                            chunk_scores[c_id] = {'chunk': chk, 'score': 0.0, 'vector_rank': rank}
+                        chunk_scores[c_id]['score'] += 1.0 / (k_rrf + rank)
+                except Exception as ve:
+                    print(f"[RAG Funnel Vector] Warning: {ve}")
+
+                # B. Full-Text Search (Mở rộng phễu FTS)
+                try:
+                    words = [w.lower() for w in WORD_PATTERN.findall(query) if len(w) >= 2]
+                    filtered_words = [w for w in words if w not in ["là", "gì", "trong", "bài", "học", "giảng", "này", "thế", "nào", "của", "cho", "với"]]
+                    if filtered_words:
+                        kw_q = Q()
+                        for w in filtered_words[:6]:
+                            kw_q |= Q(content__icontains=w) | Q(heading__icontains=w)
+                        top_fts_chunks = focus_chunks_qs.filter(kw_q)[:20]
+                        for rank, chk in enumerate(top_fts_chunks, start=1):
+                            c_id = chk.id
+                            if c_id not in chunk_scores:
+                                chunk_scores[c_id] = {'chunk': chk, 'score': 0.0}
+                            chunk_scores[c_id]['score'] += 1.0 / (k_rrf + rank)
+                except Exception as fe:
+                    print(f"[RAG Funnel FTS] Warning: {fe}")
+
+                # Nếu chưa đủ 20 ứng viên (bài giảng ngắn), nạp tất cả chunks của bài học vào phễu Re-ranker
+                if len(chunk_scores) < 20:
+                    for chk in focus_chunks_qs:
+                        if chk.id not in chunk_scores:
+                            chunk_scores[chk.id] = {'chunk': chk, 'score': 0.01}
+
+                # --- GIAI ĐOẠN 2: CROSS-ENCODER & FUZZY KEYWORD RE-RANKING TRÊN PHỄU TOP 20 ---
+                query_clean = query.strip().lower()
+                words = [w.lower() for w in WORD_PATTERN.findall(query) if len(w) >= 2]
+                filtered_words = [w for w in words if w not in ["là", "gì", "trong", "bài", "học", "giảng", "này", "thế", "nào", "của", "cho", "với"]]
+
+                for c_id, data in chunk_scores.items():
+                    chk = data['chunk']
+                    chunk_text_lower = (chk.content + " " + (chk.heading or "")).lower()
+                    
+                    # 1. Chấm điểm Tìm kiếm Mờ (Fuzzy Keyword Matching): Đếm số từ ghép trùng khớp
+                    fuzzy_matches = sum(1 for w in filtered_words if w in chunk_text_lower)
+                    
+                    # 2. Chấm điểm Cụm từ N-gram dài (Ví dụ: "nhật ký", "sức khỏe 30 ngày")
+                    exact_phrase_bonus = 0.0
+                    for i in range(len(filtered_words) - 1):
+                        bigram = f"{filtered_words[i]} {filtered_words[i+1]}"
+                        if bigram in chunk_text_lower:
+                            exact_phrase_bonus += 3.0
+                            
+                    # 3. Tổng hợp Cross-Rerank Score = Base RRF + Fuzzy Matches + Bigram Bonus
+                    cross_score = data['score'] + (fuzzy_matches * 1.5) + exact_phrase_bonus
+                    data['rerank_score'] = cross_score
+
+                # CẮT NGHIÊM NGẶT TOP 5 CHUNKS CÓ ĐIỂM RE-RANK CAO NHẤT
+                reranked_items = sorted(chunk_scores.values(), key=lambda x: x['rerank_score'], reverse=True)[:5]
+                
+                # Sắp xếp lại Top 5 theo chunk_index tự nhiên từ trên xuống dưới
+                sorted_focus_chunks = sorted([item['chunk'] for item in reranked_items], key=lambda chk: chk.chunk_index)
+                
+                if sorted_focus_chunks:
+                    for chk in sorted_focus_chunks:
+                        retrieved_chunks.append({
+                            "title": focused_lesson.title,
+                            "content": f"### [{chk.heading or f'Phần {chk.chunk_index+1}'}]\n{chk.content}",
+                            "type": "focus_chunk"
+                        })
+            elif focus_chunks_qs.exists():
+                # Trường hợp không có query (ví dụ mở đầu phiên chat): Nạp Top 3 chunks tổng quan
+                for chk in focus_chunks_qs[:3]:
+                    retrieved_chunks.append({
+                        "title": focused_lesson.title,
+                        "content": f"### [{chk.heading or 'Nội dung'}]\n{chk.content}",
+                        "type": "focus_chunk"
+                    })
+            else:
+                # Dự phòng nếu bài học chưa chạy Phase Semantic Chunking: Nạp preview cắt gọn 3500 chars
+                preview = focused_lesson.content_preview or ""
+                retrieved_chunks.append({
+                    "title": focused_lesson.title,
+                    "content": preview[:3500],
+                    "type": "focus"
+                })
+            
+            # Lưu lại danh sách bài học phân cấp ưu tiên để đưa vào Context Prompt
+            sister_lessons = level1_lessons
+            concept_related_lessons = level2_lessons
+            extended_lessons = level3_lessons
         except LessonPlan.DoesNotExist:
             pass
 
@@ -271,14 +393,13 @@ def retrieve_graph_rag_context(query, user_id=None, focus_lesson_id=None, depth=
         chunk_scores = {}  # {chunk_id: {'chunk': chunk, 'rrf_score': float}}
         k_rrf = 60  # RRF constant parameter
 
-        # 1. Vector Cosine Search Rank
+        # 1. Vector Cosine Search Rank (Top 20 ứng viên ban đầu)
         try:
             from pgvector.django import CosineDistance
             query_vector = get_embedding(query, api_key=api_key, provider="api" if api_key else "local")
-            # Lấy top 10 chunks có khoảng cách Cosine nhỏ nhất
             vector_chunks = DocumentChunk.objects.filter(lesson_plan__in=candidates).annotate(
                 distance=CosineDistance('embedding', query_vector)
-            ).order_by('distance')[:10]
+            ).order_by('distance')[:20]
 
             for rank, chunk in enumerate(vector_chunks, start=1):
                 c_id = chunk.id
@@ -288,15 +409,16 @@ def retrieve_graph_rag_context(query, user_id=None, focus_lesson_id=None, depth=
         except Exception as e:
             print(f"[RAG Retrieval] Vector Search warning: {e}")
 
-        # 2. Keyword Full-Text Search Rank
+        # 2. Keyword Full-Text Search Rank (Top 20 ứng viên ban đầu)
         try:
-            words = [w.lower() for w in WORD_PATTERN.findall(query) if len(w) > 2]
-            if words:
+            words = [w.lower() for w in WORD_PATTERN.findall(query) if len(w) >= 2]
+            filtered_words = [w for w in words if w not in ["là", "gì", "trong", "bài", "học", "giảng", "này", "thế", "nào", "của", "cho", "với"]]
+            if filtered_words:
                 keyword_q = Q()
-                for word in words[:5]:
+                for word in filtered_words[:6]:
                     keyword_q |= Q(content__icontains=word) | Q(heading__icontains=word)
                 
-                kw_chunks = DocumentChunk.objects.filter(lesson_plan__in=candidates).filter(keyword_q)[:10]
+                kw_chunks = DocumentChunk.objects.filter(lesson_plan__in=candidates).filter(keyword_q)[:20]
                 for rank, chunk in enumerate(kw_chunks, start=1):
                     c_id = chunk.id
                     if c_id not in chunk_scores:
@@ -305,8 +427,29 @@ def retrieve_graph_rag_context(query, user_id=None, focus_lesson_id=None, depth=
         except Exception as e:
             print(f"[RAG Retrieval] FTS Keyword Search warning: {e}")
 
-        # Sort chunks theo RRF Score cao nhất và chọn lọc Top 4
-        sorted_rrf_items = sorted(chunk_scores.values(), key=lambda item: item['score'], reverse=True)[:4]
+        # --- GIAI ĐOẠN 2: CROSS-ENCODER & FUZZY MATCHING RE-RANKING TRÊN PHỄU TOP 20 ---
+        words = [w.lower() for w in WORD_PATTERN.findall(query) if len(w) >= 2]
+        filtered_words = [w for w in words if w not in ["là", "gì", "trong", "bài", "học", "giảng", "này", "thế", "nào", "của", "cho", "với"]]
+
+        for c_id, data in chunk_scores.items():
+            chk = data['chunk']
+            chunk_text_lower = (chk.content + " " + (chk.heading or "")).lower()
+            
+            # A. Chấm điểm Tìm kiếm mờ (Fuzzy Matching từ đơn)
+            fuzzy_matches = sum(1 for w in filtered_words if w in chunk_text_lower)
+            
+            # B. Chấm điểm Cụm từ N-gram dài (Bigram)
+            exact_phrase_bonus = 0.0
+            for i in range(len(filtered_words) - 1):
+                bigram = f"{filtered_words[i]} {filtered_words[i+1]}"
+                if bigram in chunk_text_lower:
+                    exact_phrase_bonus += 3.0
+                    
+            # C. Tổng hợp Cross-Rerank Score
+            data['rerank_score'] = data['score'] + (fuzzy_matches * 1.5) + exact_phrase_bonus
+
+        # Sort chunks theo Cross-Rerank Score cao nhất và chọn lọc Top 5 tốt nhất
+        sorted_rrf_items = sorted(chunk_scores.values(), key=lambda item: item['rerank_score'], reverse=True)[:5]
 
         for item in sorted_rrf_items:
             chunk = item['chunk']
@@ -399,6 +542,13 @@ def retrieve_graph_rag_context(query, user_id=None, focus_lesson_id=None, depth=
                     tt_items.append(f"  + Hoạt động {idx}: {act}")
             tien_trinh_str = "\n- **Tiến trình dạy học (Các hoạt động):**\n" + "\n".join(tt_items)
 
+        # Nạp nội dung từ Top-K Semantic Chunks đã được lọc thông minh bằng RRF (Vector + FTS)
+        f_chunks_text = [chk["content"] for chk in retrieved_chunks if chk.get("type") in ["focus_chunk", "focus"]]
+        if f_chunks_text:
+            content_section = "\n\n".join(f_chunks_text)
+        else:
+            content_section = (focused_lesson.content_preview or "")[:3500]
+
         context_parts.append(
             f"### TÀI LIỆU TRỌNG TÂM ĐANG XEM:\n"
             f"- **Tiêu đề bài giảng:** {focused_lesson.title}\n"
@@ -411,14 +561,27 @@ def retrieve_graph_rag_context(query, user_id=None, focus_lesson_id=None, depth=
             f"- **Chủ đề:** {chu_de_str}\n"
             f"- **Mô tả bài giảng:** {focused_lesson.description or 'Chưa có mô tả'}\n"
             f"{tien_trinh_str}\n"
-            f"- **Nội dung văn bản chi tiết bài học:**\n"
-            f"{focused_lesson.content_preview[:3500]}\n"
+            f"- **NỘI DUNG SEMANTIC CHUNKS ĐƯỢC CHỌN LỌC THEO CÂU HỎI (Top-K RRF Search):**\n"
+            f"{content_section}\n"
         )
         
+        # Đưa thông tin các bài giảng liên quan phân cấp theo Đồ thị RAG (Độ sâu 1 -> 3)
+        context_parts.append("\n### BÀI GIẢNG LIÊN QUAN TRÊN ĐỒ THỊ GRAPH RAG (THEO ĐỘ SÂU & ƯU TIÊN):")
+        
         if sister_lessons:
-            context_parts.append("### CÁC TÀI LIỆU CÙNG DANH MỤC LIÊN QUAN (Graph 1-hop):")
+            context_parts.append("1. **[Mức 1 - Ưu tiên cao nhất] Bài giảng cùng Danh mục/Thư mục (1-hop Direct):**")
             for sis in sister_lessons:
-                context_parts.append(f"- Bài giảng \"{sis.title}\" của tác giả {sis.creator.full_name or sis.creator.username} (ID: {sis.id}) (Trạng thái: {sis.status})")
+                context_parts.append(f"  - 📚 Bài giảng: \"{sis.title}\" (Tác giả: {sis.creator.full_name or sis.creator.username})")
+        
+        if 'concept_related_lessons' in locals() and concept_related_lessons:
+            context_parts.append("2. **[Mức 2 - Ưu tiên trung bình] Bài giảng chung Khái niệm/Thực thể Tri thức (2-hop Concept):**")
+            for crl in concept_related_lessons:
+                context_parts.append(f"  - 💡 Bài giảng: \"{crl.title}\" (Tác giả: {crl.creator.full_name or crl.creator.username})")
+
+        if 'extended_lessons' in locals() and extended_lessons:
+            context_parts.append("3. **[Mức 3 - Ưu tiên mở rộng] Bài giảng cùng Môn học / Lĩnh vực (3-hop Extended):**")
+            for ext in extended_lessons:
+                context_parts.append(f"  - 🌐 Bài giảng: \"{ext.title}\" (Tác giả: {ext.creator.full_name or ext.creator.username})")
                 
     # Thống kê & Thuộc tính của tất cả tài liệu PUBLISHED hệ thống để LLM trả lời so sánh, thống kê chéo (chỉ nạp khi không ở chế độ Focus tài liệu để tối ưu hóa ngữ cảnh)
     if not focus_lesson_id:

@@ -611,13 +611,13 @@ class BackgroundProcessManager:
                 # Tạo prompt tối ưu để bóc tách đúng 5 đến 8 thực thể/khái niệm cốt lõi, loại bỏ từ lan man
                 prompt_extract = (
                     f"Dưới đây là nội dung văn bản cốt lõi của tài liệu bài giảng \"{lp.title}\":\n"
-                    f"Mô tả: {lp.description or 'Không có mô tả'}\n"
-                    f"Nội dung văn bản lọc chọn:\n{core_content_text}\n\n"
-                    f"Nhiệm vụ: Hãy phân tích kỹ văn bản trên và trích xuất đúng từ 5 đến 8 khái niệm/thuật ngữ/thực thể trọng tâm và quan trọng nhất.\n"
+                    f"{core_content_text}\n\n"
+                    f"Nhiệm vụ: Trích xuất từ 5 đến 8 khái niệm/thuật ngữ/thực thể chuyên môn trọng tâm nhất.\n"
                     f"YÊU CẦU NGHIÊM NGẶT:\n"
-                    f"1. CHỈ trích xuất các khái niệm chuyên môn hoặc thuộc tính cốt lõi XUẤT HIỆN TRỰC TIẾP hoặc liên quan mật thiết nhất trong bài giảng (Ví dụ: 'BMI', 'Dopamine', 'Nhịp sinh học', 'Độ phì đất', 'Vi khuẩn có ích', 'Năng lực giao tiếp'...). Bỏ qua các khái niệm ngoài lề không quan trọng.\n"
-                    f"2. Tuyệt đối TRÁNH các từ ngữ lan man, chung chung hoặc từ hoạt động như: 'Thảo luận', 'Trò chơi', 'Hình ảnh', 'Hoạt động', 'Thực hành', 'Giáo án', 'Học sinh', 'Giáo viên', 'Đại diện', 'Báo cáo', 'Poster', 'Tài liệu', 'Bài học'.\n"
-                    f"3. Trả về kết quả dưới dạng MỘT danh sách JSON duy nhất gồm từ 5 đến 8 chuỗi (Ví dụ: [\"Khái niệm 1\", \"Khái niệm 2\", ...]). Không thêm bất kỳ lời giải thích nào khác."
+                    f"1. Chỉ chọn các khái niệm chuyên môn cốt lõi (Ví dụ: 'BMI', 'Dopamine').\n"
+                    f"2. Tập trung vào danh từ chuyên ngành. Bỏ qua các từ chỉ hoạt động sư phạm (Thảo luận, Trò chơi, Thực hành, Học sinh, Giáo viên).\n"
+                    f"3. Định dạng đầu ra BẮT BUỘC: Trả về duy nhất một mảng JSON. Không kèm text giải thích, không dùng markdown code block nếu không cần thiết.\n"
+                    f"Ví dụ kết quả chuẩn: [\"Khái niệm 1\", \"Khái niệm 2\", \"Khái niệm 3\", \"Khái niệm 4\", \"Khái niệm 5\"]"
                 )
 
                 # Đọc cấu hình model của người dùng từ attributes
@@ -753,6 +753,17 @@ class BackgroundProcessManager:
                 front_matter += f"  - \"{t}\"\n"
             front_matter += "---\n\n"
 
+            # Tự động tìm các bài học liên quan (Sister Lessons) cùng thư mục
+            sister_lessons = []
+            for d in lp.directories.all():
+                sisters = d.lesson_plans.exclude(id=lp.id).filter(status='PUBLISHED')[:3]
+                for s in sisters:
+                    if s not in sister_lessons:
+                        sister_lessons.append(s)
+            
+            related_str = "\n".join([f"- [[{rl.title}]]" for rl in sister_lessons]) if sister_lessons else "Chưa có bài học liên kết"
+            linked_markdown += f"\n\n## Các bài học liên quan:\n{related_str}\n"
+
             with open(note_path, 'w', encoding='utf-8') as f:
                 f.write(front_matter + linked_markdown)
 
@@ -776,11 +787,13 @@ class BackgroundProcessManager:
                     try:
                         subject = lp.attributes.get('Môn học', 'giáo dục')
                         prompt_concept = (
-                            f"Viết 2-3 câu mô tả học thuật súc tích về khái niệm \"{tag_name}\" "
-                            f"trong bối cảnh môn học \"{subject}\" và bài học \"{lp.title}\". "
-                            f"Chỉ mô tả bản chất/định nghĩa của khái niệm, không giải thích bài giảng. "
-                            f"Bắt buộc viết 100% bằng tiếng Việt chuẩn, học thuật, ngắn gọn, không dùng gạch đầu dòng. "
-                            f"Tuyệt đối không sử dụng bất kỳ từ ngữ hay ký tự tiếng nước ngoài nào (đặc biệt là chữ Hán/tiếng Trung như 硅藻门, tiếng Anh...)."
+                            f"Hãy viết một đoạn mô tả/định nghĩa học thuật súc tích, vừa đủ và cô đọng (tùy thuộc vào phạm vi của khái niệm, không giới hạn cứng số câu) về bản chất khái niệm \"{tag_name}\" "
+                            f"trong bối cảnh môn học \"{subject}\".\n"
+                            f"YÊU CẦU NGHIÊM NGẶT:\n"
+                            f"1. CHỈ tập trung giải thích/mô tả định nghĩa, bản chất khoa học và ý nghĩa của khái niệm \"{tag_name}\". Cung cấp lượng thông tin đầy đủ, cô đọng, vừa phải.\n"
+                            f"2. Tuyệt đối KHÔNG đề cập tên bài giảng, không nhắc tên giáo án, không nhắc tên tác giả hay các thông tin bối cảnh bài học vào nội dung đoạn văn.\n"
+                            f"3. Bắt buộc viết 100% bằng tiếng Việt phổ thông chuẩn học thuật, ngắn gọn, mạch lạc, không sử dụng danh sách gạch đầu dòng.\n"
+                            f"4. Tuyệt đối không chèn ký tự tiếng nước ngoài lạ hay chữ Hán."
                         )
                         
                         model_config = lp.attributes.get('ai_model_config', {}) if isinstance(lp.attributes, dict) else {}
@@ -793,11 +806,10 @@ class BackgroundProcessManager:
                         concept_description = generate_llm_response(
                             prompt=prompt_concept,
                             system_prompt=(
-                                "Bạn là chuyên gia học thuật Việt Nam. Nhiệm vụ: viết định nghĩa/mô tả học thuật "
-                                "ngắn gọn (2-3 câu) cho một khái niệm khoa học/giáo dục. "
-                                "Bắt buộc trả về câu trả lời hoàn toàn bằng tiếng Việt phổ thông. "
-                                "Tuyệt đối không chèn chữ Hán, tiếng Trung, tiếng Anh hay ký tự lạ. "
-                                "Không dùng bullet points. Chỉ trả về đoạn văn mô tả, không thêm tiêu đề hay giải thích."
+                                "Bạn là chuyên gia học thuật Việt Nam. Nhiệm vụ: viết định nghĩa khoa học thuần túy "
+                                "cô đọng, vừa đủ thông tin cho một khái niệm chuyên môn. "
+                                "Bắt buộc chỉ mô tả bản chất khái niệm, tuyệt đối không nhắc tên bài giảng hay tên giáo án. "
+                                "Bắt buộc trả về câu trả lời hoàn toàn bằng tiếng Việt phổ thông, không dùng bullet points."
                             ),
                             model_choice=model_choice,
                             api_key=api_key if ai_mode == 'api' else None,
@@ -823,13 +835,8 @@ class BackgroundProcessManager:
                 try:
                     with open(concept_path, 'w', encoding='utf-8') as f:
                         f.write(
-                            f"---\n"
-                            f"type: \"concept\"\n"
-                            f"name: \"{tag_name}\"\n"
-                            f"subject: \"{lp.attributes.get('Môn học', '')}\"\n"
-                            f"---\n\n"
                             f"# {tag_name}\n\n"
-                            f"{concept_obj.description or 'Định nghĩa khái niệm'}\n\n"
+                            f"{concept_obj.description or 'Khái niệm kiến thức được trích xuất từ bài giảng.'}\n\n"
                             f"## Các bài học liên quan:\n"
                             f"- 📚 [[{lp.title}]]\n"
                         )

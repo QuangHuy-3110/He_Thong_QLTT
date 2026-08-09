@@ -70,18 +70,16 @@ def generate_llm_response_stream(prompt, system_prompt="Bạn là trợ lý AI h
     if model_choice == "api" and api_key:
         is_gemini = "gemini" in str(model_name).lower() or api_key.startswith("AIzaSy")
         if is_gemini:
-            model = model_name or "gemini-2.5-flash"
+            model = model_name or "gemini-1.5-flash"
             if model.startswith("models/"):
                 model = model[7:]
-            
-            # Map legacy models that might not exist or cause 404
-            model_lower = model.lower()
-            if "1.5-flash" in model_lower or model_lower == "gemini-1.5":
-                model = "gemini-2.5-flash"
-            elif "1.5-pro" in model_lower:
-                model = "gemini-2.5-pro"
 
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse&key={api_key}"
+            # Thử danh sách các tên model tương thích nếu model chính bị 404
+            candidate_models = [model]
+            for m_fallback in ["gemini-1.5-flash", "gemini-2.0-flash", "gemini-1.5-pro", "gemini-pro"]:
+                if m_fallback not in candidate_models:
+                    candidate_models.append(m_fallback)
+
             headers = {"Content-Type": "application/json"}
             payload = {
                 "contents": [
@@ -96,35 +94,56 @@ def generate_llm_response_stream(prompt, system_prompt="Bạn là trợ lý AI h
                     "maxOutputTokens": 4096
                 }
             }
-            try:
-                res = requests.post(url, json=payload, headers=headers, stream=True, timeout=15)
-                res.raise_for_status()
-                was_truncated = False
-                for line in res.iter_lines():
-                    if line:
-                        line_str = line.decode('utf-8')
-                        if line_str.startswith("data: "):
-                            data_content = line_str[6:]
-                            try:
-                                json_data = json.loads(data_content)
-                                candidate = json_data.get("candidates", [{}])[0]
-                                finish_reason = candidate.get("finishReason", "")
-                                if finish_reason in ("MAX_TOKENS", "LENGTH"):
-                                    was_truncated = True
-                                text = candidate.get("content", {}).get("parts", [{}])[0].get("text", "")
-                                if text:
-                                    yield text
-                            except Exception:
-                                pass
-                if was_truncated:
-                    yield "\n\n⚠️ *(Lưu ý: Câu trả lời đã đạt giới hạn độ dài token tối đa (4096 tokens) nên bị ngắt tạm thời. Bạn có thể gửi câu hỏi \"Tiếp tục\" để tôi hoàn thiện nốt nội dung!)*"
-                return
-            except Exception as e:
-                print(f"Error streaming Gemini API: {e}")
+
+            last_error = None
+            for current_model in candidate_models:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{current_model}:streamGenerateContent?alt=sse&key={api_key}"
+                try:
+                    res = requests.post(url, json=payload, headers=headers, stream=True, timeout=15)
+                    res.raise_for_status()
+                    was_truncated = False
+                    for line in res.iter_lines():
+                        if line:
+                            line_str = line.decode('utf-8')
+                            if line_str.startswith("data: "):
+                                data_content = line_str[6:]
+                                try:
+                                    json_data = json.loads(data_content)
+                                    candidate = json_data.get("candidates", [{}])[0]
+                                    finish_reason = candidate.get("finishReason", "")
+                                    if finish_reason in ("MAX_TOKENS", "LENGTH"):
+                                        was_truncated = True
+                                    text = candidate.get("content", {}).get("parts", [{}])[0].get("text", "")
+                                    if text:
+                                        yield text
+                                except Exception:
+                                    pass
+                    if was_truncated:
+                        yield "\n\n⚠️ *(Lưu ý: Câu trả lời đã đạt giới hạn độ dài token tối đa (4096 tokens) nên bị ngắt tạm thời. Bạn có thể gửi câu hỏi \"Tiếp tục\" để tôi hoàn thiện nốt nội dung!)*"
+                    return
+                except Exception as e:
+                    last_error = e
+                    print(f"[Gemini API Error] Model '{current_model}' failed: {e}")
+                    err_txt = str(e)
+                    if "404" in err_txt:
+                        # Nếu model 404, thử model tiếp theo trong vòng lặp candidate_models
+                        continue
+                    if "403" in err_txt or "429" in err_txt or "RESOURCE_EXHAUSTED" in err_txt or "rate limit" in err_txt.lower():
+                        yield "⚠️ *(Lỗi Hết Hạn Ngạch Quota / API Limit: Tài khoản Google Gemini API của bạn đã đạt giới hạn lượt dùng trong ngày (RPD/RPM). Vui lòng đổi API Key mới từ tài khoản Google khác tại https://aistudio.google.com/ hoặc chờ Google reset ngạch sau 24h!)*"
+                        return
+
+            yield f"⚠️ *(Lỗi kết nối Gemini API: {last_error}. Vui lòng kiểm tra lại API Key hoặc dán Key từ một tài khoản Google khác!)*"
+            return
         else:
-            # OpenAI stream
-            model = model_name or "gpt-4o-mini"
-            url = "https://api.openai.com/v1/chat/completions"
+            # OpenAI / xAI Grok stream
+            is_xai = api_key.startswith("xai-") or "grok" in str(model_name).lower()
+            if is_xai:
+                url = "https://api.x.ai/v1/chat/completions"
+                model = model_name or "grok-2-latest"
+            else:
+                url = "https://api.openai.com/v1/chat/completions"
+                model = model_name or "gpt-4o-mini"
+
             headers = {
                 "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json"
@@ -167,92 +186,9 @@ def generate_llm_response_stream(prompt, system_prompt="Bạn là trợ lý AI h
             except Exception as e:
                 print(f"Error streaming OpenAI API: {e}")
 
-    # 2. Ollama stream
-    if model_choice in ("3b", "7b") and _check_ollama_llm():
-        ollama_model = "qwen2.5:3b" if model_choice == "3b" else "qwen2.5:7b"
-        try:
-            url = "http://127.0.0.1:11434/api/chat"
-            payload = {
-                "model": ollama_model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": prompt}
-                ],
-                "stream": True,
-                "options": {
-                    "temperature": 0.5,
-                    "num_ctx": 8192,
-                    "num_predict": 4096
-                }
-            }
-            res = requests.post(url, json=payload, stream=True, timeout=30)
-            was_truncated = False
-            for line in res.iter_lines():
-                if line:
-                    try:
-                        json_data = json.loads(line.decode('utf-8'))
-                        if json_data.get("done") and json_data.get("done_reason") == "length":
-                            was_truncated = True
-                        delta = json_data["message"].get("content", "")
-                        if delta:
-                            yield delta
-                    except Exception:
-                        pass
-            if was_truncated:
-                yield "\n\n⚠️ *(Lưu ý: Câu trả lời đã đạt giới hạn độ dài token tối đa (4096 tokens) nên bị ngắt tạm thời. Bạn có thể gửi câu hỏi \"Tiếp tục\" để tôi hoàn thiện nốt nội dung!)*"
-            return
-        except Exception:
-            pass
-
-    # 3. Llama GGUF stream
-    if model_choice in ("3b", "7b"):
-        model_path = MODEL_3B_PATH if model_choice == "3b" else MODEL_7B_PATH
-        if os.path.exists(model_path):
-            try:
-                from llama_cpp import Llama
-                with _gguf_model_lock:
-                    if _loaded_models[model_choice] is None:
-                        _loaded_models[model_choice] = Llama(
-                            model_path=model_path,
-                            n_ctx=8192,
-                            n_threads=4,
-                            n_gpu_layers=0,
-                            verbose=False
-                        )
-                    llm = _loaded_models[model_choice]
-                    formatted_prompt = f"<|im_start|>system\n{system_prompt}<|im_end|>\n<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n"
-                    
-                    stream_output = llm(
-                        formatted_prompt,
-                        max_tokens=4096,
-                        stop=["<|im_end|>", "<|im_start|>"],
-                        temperature=0.5,
-                        stream=True
-                    )
-                    was_truncated = False
-                    for chunk in stream_output:
-                        choice = chunk["choices"][0]
-                        if choice.get("finish_reason") == "length":
-                            was_truncated = True
-                        text = choice.get("text", "")
-                        if text:
-                            yield text
-                    if was_truncated:
-                        yield "\n\n⚠️ *(Lưu ý: Câu trả lời đã đạt giới hạn độ dài token tối đa (4096 tokens) nên bị ngắt tạm thời. Bạn có thể gửi câu hỏi \"Tiếp tục\" để tôi hoàn thiện nốt nội dung!)*"
-                return
-            except Exception as e:
-                print(f"Error streaming direct GGUF model: {e}")
-        else:
-            print(f"GGUF model not found at {model_path}")
-
-    # 4. Fallback Simulator stream
-    full_text = generate_simulated_rag_response(prompt)
-    i = 0
-    while i < len(full_text):
-        chunk_len = min(5, len(full_text) - i)
-        yield full_text[i:i+chunk_len]
-        i += chunk_len
-        time.sleep(0.005)
+    # Nếu không có API Key hoặc API ngoài thất bại, thông báo lỗi và cấm chat
+    yield "⚠️ *(Hệ thống chưa được cấu hình Gemini API Key hợp lệ. Vui lòng vào Cài đặt dán API Key hoặc liên hệ quản trị viên để kích hoạt Chatbot!)*"
+    return
 
 def generate_llm_response(prompt, system_prompt="Bạn là trợ lý AI hữu ích.", model_choice="3b", api_key=None, model_name=None):
     """
@@ -283,16 +219,9 @@ def generate_llm_response(prompt, system_prompt="Bạn là trợ lý AI hữu í
         is_gemini = "gemini" in str(model_name).lower() or api_key.startswith("AIzaSy")
         
         if is_gemini:
-            model = model_name or "gemini-2.5-flash"
+            model = model_name or "gemini-1.5-flash"
             if model.startswith("models/"):
                 model = model[7:]
-            
-            # Map legacy models that might not exist or cause 404
-            model_lower = model.lower()
-            if "1.5-flash" in model_lower or model_lower == "gemini-1.5":
-                model = "gemini-2.5-flash"
-            elif "1.5-pro" in model_lower:
-                model = "gemini-2.5-pro"
 
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
             headers = {"Content-Type": "application/json"}

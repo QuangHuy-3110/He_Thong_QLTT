@@ -240,7 +240,7 @@ Quản lý luồng xử lý nghiệp vụ phía máy chủ, kết nối cơ sở
     *   `PasswordModal.tsx`: Hộp thoại thay đổi mật khẩu tài khoản.
     *   `ProfileModal.tsx`: Hộp thoại cập nhật thông tin cá nhân (họ tên, email, sđt, ảnh đại diện có tích hợp bộ cắt ảnh).
 *   **Thư mục `src/app/components/chatbot/` (Trợ lý AI & Khám phá tri thức)**:
-    *   `ChatbotWorkspace.tsx`: Cửa sổ trò chuyện trợ lý AI. Hỗ trợ kéo dãn phân cách chat, ghim/ẩn sidebar lịch sử, nút dừng tạo câu trả lời (Stop), làm lại câu hỏi (Remake). Tích hợp phân biệt Nút Thu nhỏ (`-`) để ẩn tạm và Nút Tắt hẳn (`✕`) để đóng phiên chat; hỗ trợ cuộn tự động xuống đáy khi nạp phiên chat dài, đo thời gian LLM suy nghĩ (`thinking_time_seconds`), hiển thị nhãn giờ gửi `DD/MM/YYYY HH:mm` và nút xóa tin nhắn độc lập.
+    *   `ChatbotWorkspace.tsx`: Cửa sổ trò chuyện trợ lý AI. Hỗ trợ kéo dãn phân cách chat, ghim/ẩn sidebar lịch sử, nút dừng tạo câu trả lời (Stop), làm lại câu hỏi (Remake). Tích hợp phân biệt Nút Thu nhỏ (`-`) để ẩn tạm và Nút Tắt hẳn (`✕`) để đóng phiên chat; hỗ trợ cuộn tự động xuống đáy khi nạp phiên chat dài, đo thời gian LLM suy nghĩ (`thinking_time_seconds`), hiển thị nhãn giờ gửi `DD/MM/YYYY HH:mm` và nút xóa tin nhắn độc lập. Bảo toàn Focus Mode & Wiki Tab Sync khi đóng/mở chatbot. Tích hợp bộ công cụ chỉnh sửa & AI Tạo lại Wiki Note (`✏️ Sửa`, `🧠 AI Tạo lại`, `⏳ Lịch sử`) đồng bộ CSDL Supabase Cloud.
     *   `MindmapFlow.tsx`: Sơ đồ tư duy dạng đồ thị trực quan hiển thị mối quan hệ giữa các khái niệm kiến thức phục vụ AI.
 *   **Thư mục `src/app/components/directory/` (Quản lý Cây Thư mục)**:
     *   `DirectoryNode.tsx`: Một nút đệ quy trong cây thư mục chính. Hỗ trợ kéo thả liên kết và các nút thao tác nhanh.
