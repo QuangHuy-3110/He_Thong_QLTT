@@ -165,7 +165,10 @@ He_Thong_QLTT/
 │   │   └── main.tsx
 │   ├── package.json
 │   └── vite.config.ts              # Cấu hình Vite & Proxy API (/api, /media -> 127.0.0.1:8000)
-└── *.md                            # Các tài liệu kiến trúc hệ thống, RAG/LLM, triển khai
+├── docs/                           # Tài liệu kiến trúc, hướng dẫn & sơ đồ hệ thống
+│   ├── diagrams/                   # Sơ đồ SVG (Kiến trúc, Graph RAG, Pipeline, ERD)
+│   └── *.md                        # Tài liệu kỹ thuật (ERP, RAG/LLM, Keycloak, Deploy...)
+└── README.md                       # Tài liệu tổng quan dự án
 ```
 
 ---
@@ -216,7 +219,12 @@ npm run dev
 ---
 
 ## 📄 Tài liệu tham khảo thêm trong repo
-- [Kiến trúc hệ thống ERP / KMS](kien_truc_he_thong_erp.md)
-- [Kiến trúc Chatbot RAG chi tiết](kien_truc_chatbot_rag_chi_tiet.md)
-- [Tích hợp Keycloak SSO](keycloak_integration.md)
-- [Hướng dẫn cài đặt Supabase Storage](huong_dan_cai_dat_supabase_storage.md)
+- [Kiến trúc hệ thống ERP / KMS](docs/kien_truc_he_thong_erp.md)
+- [Kiến trúc Chatbot RAG chi tiết](docs/kien_truc_chatbot_rag_chi_tiet.md)
+- [Tổng quan hệ thống](docs/he_thong.md)
+- [Hệ thống RAG & LLM](docs/he_thong_rag_llm.md)
+- [Tích hợp Keycloak SSO](docs/keycloak_integration.md)
+- [Hướng dẫn cài đặt Supabase Storage](docs/huong_dan_cai_dat_supabase_storage.md)
+- [Hướng dẫn deploy GitHub Pages](docs/huong_dan_deploy_github_pages.md)
+- [Hướng dẫn deploy miễn phí](docs/huong_dan_deploy_mien_phi.md)
+- [Hướng dẫn kết nối server mới](docs/huong_dan_ket_noi_server_moi.md)
